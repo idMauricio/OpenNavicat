@@ -1,0 +1,35 @@
+name: Sync fork with upstream
+
+on:
+  schedule:
+    # Daily at 08:00 UTC (05:00 Brasilia)
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upstream-sync-master
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout master
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Merge upstream changes safely
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/hackmagic/OpenNavicat.git
+          git fetch upstream master
+          git merge --no-edit upstream/master
+          git push origin HEAD:master
