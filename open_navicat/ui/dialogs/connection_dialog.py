@@ -37,7 +37,11 @@ class ConnectionDialog(QDialog):
         self._load_info()
 
     def _setup_ui(self) -> None:
-        self.setWindowTitle(t("connection.new") if not self._info.name else f"{t('connection.edit')} {self._info.name}")
+        self.setWindowTitle(
+            t("connection.new")
+            if not self._info.name
+            else f"{t('connection.edit')} {self._info.name}"
+        )
         self.setMinimumWidth(520)
         layout = QVBoxLayout(self)
 
@@ -58,7 +62,9 @@ class ConnectionDialog(QDialog):
         for engine, spec in DRIVER_REGISTRY.items():
             label = t(f"connection.engine_{engine}")
             # t() echoes the key when untranslated; fall back to the spec label.
-            self._combo_engine.addItem(label if label != f"connection.engine_{engine}" else spec.display_name, engine)
+            self._combo_engine.addItem(
+                label if label != f"connection.engine_{engine}" else spec.display_name, engine
+            )
         self._combo_engine.currentIndexChanged.connect(self._on_engine_changed)
         general_layout.addRow(t("connection.engine"), self._combo_engine)
 
@@ -86,8 +92,14 @@ class ConnectionDialog(QDialog):
 
         # Color picker
         self._combo_color = QComboBox(self)
-        colors = [("#4A90D9", t("connection.color_blue")), ("#4ec9b0", t("connection.color_green")), ("#dcdcaa", t("connection.color_yellow")),
-                  ("#f44747", t("connection.color_red")), ("#c586c0", t("connection.color_purple")), ("#ce9178", t("connection.color_orange"))]
+        colors = [
+            ("#4A90D9", t("connection.color_blue")),
+            ("#4ec9b0", t("connection.color_green")),
+            ("#dcdcaa", t("connection.color_yellow")),
+            ("#f44747", t("connection.color_red")),
+            ("#c586c0", t("connection.color_purple")),
+            ("#ce9178", t("connection.color_orange")),
+        ]
         for code, name in colors:
             self._combo_color.addItem(name, code)
         self._combo_color.setStyleSheet(
@@ -139,6 +151,13 @@ class ConnectionDialog(QDialog):
         self._chk_ssl = QCheckBox(t("connection.ssl"), self)
         self._chk_ssl.toggled.connect(self._toggle_ssl)
         ssl_layout.addRow(self._chk_ssl)
+
+        self._combo_ssl_mode = QComboBox(self)
+        self._combo_ssl_mode.addItem(t("connection.ssl.mode_require"), "require")
+        self._combo_ssl_mode.addItem(t("connection.ssl.mode_verify_ca"), "verify-ca")
+        self._combo_ssl_mode.addItem(t("connection.ssl.mode_verify_full"), "verify-full")
+        self._combo_ssl_mode.setEnabled(False)
+        ssl_layout.addRow(t("connection.ssl.mode"), self._combo_ssl_mode)
 
         self._edit_ssl_ca = QLineEdit(self)
         self._edit_ssl_ca.setEnabled(False)
@@ -208,6 +227,9 @@ class ConnectionDialog(QDialog):
 
         if self._info.use_ssl:
             self._chk_ssl.setChecked(True)
+            mode_idx = self._combo_ssl_mode.findData(self._info.effective_ssl_mode())
+            if mode_idx >= 0:
+                self._combo_ssl_mode.setCurrentIndex(mode_idx)
             self._edit_ssl_ca.setText(self._info.ssl_ca)
             self._edit_ssl_cert.setText(self._info.ssl_cert)
             self._edit_ssl_key.setText(self._info.ssl_key)
@@ -233,6 +255,9 @@ class ConnectionDialog(QDialog):
             ssh_password=self._edit_ssh_pass.text(),
             ssh_key_file=self._edit_ssh_key.text().strip(),
             use_ssl=self._chk_ssl.isChecked(),
+            ssl_mode=(
+                str(self._combo_ssl_mode.currentData() or "") if self._chk_ssl.isChecked() else ""
+            ),
             ssl_ca=self._edit_ssl_ca.text().strip(),
             ssl_cert=self._edit_ssl_cert.text().strip(),
             ssl_key=self._edit_ssl_key.text().strip(),
@@ -243,14 +268,23 @@ class ConnectionDialog(QDialog):
 
     @Slot(bool)
     def _toggle_ssh(self, enabled: bool) -> None:
-        for widget in (self._edit_ssh_host, self._spin_ssh_port,
-                       self._edit_ssh_user, self._edit_ssh_pass,
-                       self._edit_ssh_key):
+        for widget in (
+            self._edit_ssh_host,
+            self._spin_ssh_port,
+            self._edit_ssh_user,
+            self._edit_ssh_pass,
+            self._edit_ssh_key,
+        ):
             widget.setEnabled(enabled)
 
     @Slot(bool)
     def _toggle_ssl(self, enabled: bool) -> None:
-        for widget in (self._edit_ssl_ca, self._edit_ssl_cert, self._edit_ssl_key):
+        for widget in (
+            self._combo_ssl_mode,
+            self._edit_ssl_ca,
+            self._edit_ssl_cert,
+            self._edit_ssl_key,
+        ):
             widget.setEnabled(enabled)
 
     @Slot(int)

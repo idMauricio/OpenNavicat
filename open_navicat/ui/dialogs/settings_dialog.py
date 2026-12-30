@@ -115,6 +115,8 @@ class SettingsDialog(QDialog):
         form.addRow("", self._chk_safe_confirm)
         self._chk_auto_update = QCheckBox(t("settings.auto_update"))
         form.addRow("", self._chk_auto_update)
+        self._chk_auto_download = QCheckBox(t("settings.auto_download"))
+        form.addRow("", self._chk_auto_download)
 
         return tab
 
@@ -262,7 +264,14 @@ class SettingsDialog(QDialog):
         form2.addRow(t("settings.grid_font"), font_row)
 
         self._combo_row_stripe = QComboBox()
-        self._combo_row_stripe.addItems([t("settings.stripe.none"), t("settings.stripe.every_row"), t("settings.stripe.every_2"), t("settings.stripe.every_3")])
+        self._combo_row_stripe.addItems(
+            [
+                t("settings.stripe.none"),
+                t("settings.stripe.every_row"),
+                t("settings.stripe.every_2"),
+                t("settings.stripe.every_3"),
+            ]
+        )
         self._combo_row_stripe.setCurrentIndex(3)
         form2.addRow(t("settings.row_stripe"), self._combo_row_stripe)
         layout.addWidget(grp2)
@@ -302,7 +311,12 @@ class SettingsDialog(QDialog):
         form = QFormLayout(grp)
 
         self._combo_ai_provider = QComboBox()
-        for pid, pname in [("openai", "OpenAI"), ("deepseek", "DeepSeek"), ("ollama", "Ollama"), ("custom", t("ai.provider.custom"))]:
+        for pid, pname in [
+            ("openai", "OpenAI"),
+            ("deepseek", "DeepSeek"),
+            ("ollama", "Ollama"),
+            ("custom", t("ai.provider.custom")),
+        ]:
             self._combo_ai_provider.addItem(pname, pid)
         self._combo_ai_provider.currentIndexChanged.connect(self._on_ai_provider_changed)
         form.addRow(t("settings.ai_provider"), self._combo_ai_provider)
@@ -451,6 +465,7 @@ class SettingsDialog(QDialog):
 
     def _test_ai_connection(self) -> None:
         from open_navicat.services.ai_service import ai_service
+
         cfg = {
             "provider": self._combo_ai_provider.currentData(),
             "api_key": self._edit_ai_key.text().strip(),
@@ -478,6 +493,7 @@ class SettingsDialog(QDialog):
         self._chk_prompt_save_table.setChecked(True)
         self._chk_safe_confirm.setChecked(True)
         self._chk_auto_update.setChecked(True)
+        self._chk_auto_download.setChecked(False)
         self._radio_tab_main.setChecked(True)
         self._radio_start_object.setChecked(True)
         self._chk_code_complete.setChecked(True)
@@ -527,6 +543,7 @@ class SettingsDialog(QDialog):
         self._chk_prompt_save_table.setChecked(config.get("general.prompt_save_table", True))
         self._chk_safe_confirm.setChecked(config.get("general.safe_confirm", True))
         self._chk_auto_update.setChecked(config.get("general.auto_update", True))
+        self._chk_auto_download.setChecked(config.get("general.auto_download", False))
 
         self._chk_code_complete.setChecked(config.get("code_completion.enabled", True))
         self._chk_auto_update_cc.setChecked(config.get("code_completion.auto_update", True))
@@ -542,10 +559,19 @@ class SettingsDialog(QDialog):
         self._edit_font_family.setText(config.get("editor.font_family", "Consolas"))
         self._spin_font_size.setValue(config.get("editor.font_size", 10))
 
-        for key, default in [("color_normal", "#333333"), ("color_keyword", "#0000FF"), ("color_string", "#FF0000"), ("color_number", "#00AA00"), ("color_comment", "#808080"), ("color_background", "#FFFFFF")]:
+        for key, default in [
+            ("color_normal", "#333333"),
+            ("color_keyword", "#0000FF"),
+            ("color_string", "#FF0000"),
+            ("color_number", "#00AA00"),
+            ("color_comment", "#808080"),
+            ("color_background", "#FFFFFF"),
+        ]:
             c = config.get(f"editor.{key}", default)
             if key in self._color_buttons:
-                self._color_buttons[key].setStyleSheet(f"background-color: {c}; border: 1px solid #888;")
+                self._color_buttons[key].setStyleSheet(
+                    f"background-color: {c}; border: 1px solid #888;"
+                )
 
         self._chk_limit_records.setChecked(config.get("records.limit_enabled", True))
         self._spin_limit.setValue(config.get("records.limit", 1000))
@@ -598,6 +624,7 @@ class SettingsDialog(QDialog):
             "general.prompt_save_table": self._chk_prompt_save_table.isChecked(),
             "general.safe_confirm": self._chk_safe_confirm.isChecked(),
             "general.auto_update": self._chk_auto_update.isChecked(),
+            "general.auto_download": self._chk_auto_download.isChecked(),
             "code_completion.enabled": self._chk_code_complete.isChecked(),
             "code_completion.auto_update": self._chk_auto_update_cc.isChecked(),
             "code_completion.include_system": self._chk_include_sys.isChecked(),
@@ -625,7 +652,11 @@ class SettingsDialog(QDialog):
             "advanced.allow_multi": self._chk_allow_multi.isChecked(),
             "advanced.auto_recovery": self._chk_auto_recovery.isChecked(),
             "advanced.telemetry": self._chk_telemetry.isChecked(),
-            "tabs.open_in": "last" if self._radio_tab_last.isChecked() else "new" if self._radio_tab_new.isChecked() else "main",
+            "tabs.open_in": "last"
+            if self._radio_tab_last.isChecked()
+            else "new"
+            if self._radio_tab_new.isChecked()
+            else "main",
             "tabs.startup": "restore" if self._radio_start_restore.isChecked() else "object",
         }
         # Color settings
@@ -650,26 +681,34 @@ class SettingsDialog(QDialog):
         set_language(cfg["language"])
 
         from open_navicat.services.ai_service import ai_service
-        ai_service.update_config({
-            "provider": cfg["ai.provider"],
-            "api_key": cfg["ai.api_key"],
-            "api_base": cfg["ai.api_base"],
-            "model": cfg["ai.model"],
-        })
+
+        ai_service.update_config(
+            {
+                "provider": cfg["ai.provider"],
+                "api_key": cfg["ai.api_key"],
+                "api_base": cfg["ai.api_base"],
+                "model": cfg["ai.model"],
+            }
+        )
 
         self.accept()
 
         if ai_enabled_changed:
             mw = self.window()
-            if hasattr(mw, '_refresh_ui'):
+            if hasattr(mw, "_refresh_ui"):
                 mw._refresh_ui()
 
         if lang_changed:
-            QMessageBox.information(self.window(), t("menu.file.settings"), t("prompt.language_changed"))
+            QMessageBox.information(
+                self.window(), t("menu.file.settings"), t("prompt.language_changed")
+            )
 
         if theme_changed:
             app = QApplication.instance()
             window = self.window()
-            if app and window:
+            from PySide6.QtWidgets import QMainWindow
+
+            if isinstance(app, QApplication) and isinstance(window, QMainWindow):
                 from open_navicat.ui.themes import apply_theme
+
                 apply_theme(cfg["theme"], app, window)

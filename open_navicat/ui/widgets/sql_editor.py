@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+from typing import Any, Callable
 
-from PySide6.QtCore import QPoint, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QPoint, QSize, Qt, QThread, Signal, Slot
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -12,6 +13,7 @@ from PySide6.QtGui import (
     QPainter,
     QSyntaxHighlighter,
     QTextCharFormat,
+    QTextCursor,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -37,6 +39,24 @@ from open_navicat.i18n import t
 from open_navicat.models import QueryResult
 
 _log = logging.getLogger(__name__)
+
+
+class _QueryWorker(QThread):
+    """Runs one blocking query-engine job off the Qt GUI thread."""
+
+    result_ready = Signal(object)
+    error_ready = Signal(str)
+
+    def __init__(self, job: Callable[[], Any], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._job = job
+
+    def run(self) -> None:  # noqa: D102 - QThread entry point
+        try:
+            self.result_ready.emit(self._job())
+        except Exception as exc:  # noqa: BLE001 - surface worker failures to the widget
+            _log.debug("SQL worker failed: %s", exc, exc_info=True)
+            self.error_ready.emit(str(exc))
 
 
 class SQLHighlighter(QSyntaxHighlighter):
@@ -243,10 +263,10 @@ class CodeFoldingArea(QWidget):
         editor = self._editor_widget._editor
         block = editor.firstVisibleBlock()
         block_number = block.blockNumber()
-        top = round(block.blockBoundingGeometry().translated(editor.contentOffset()).top())
-        bottom = top + round(block.blockBoundingRect().height())
+        top = round(editor.blockBoundingGeometry(block).translated(editor.contentOffset()).top())
 
-        while block.isValid() and top <= event.pos().y():
+        while block is not None and block.isValid() and top <= event.pos().y():
+            bottom = top + round(editor.blockBoundingRect(block).height())
             if block.isVisible() and bottom >= event.pos().y():
                 for start, end in self._fold_regions:
                     if start == block_number:
@@ -260,7 +280,6 @@ class CodeFoldingArea(QWidget):
                         return
             block = block.next()
             top = bottom
-            bottom = top + round(block.blockBoundingRect().height())
             block_number += 1
 
 
@@ -543,8 +562,11 @@ class SQLEditorWidget(QWidget):
         self._explain_result: QueryResult | None = None
         self._current_query_id: int | None = None  # track for save-vs-update
         self._running = False
+        self._executing = False
         self._cancelled = False
         self._thread_id: int | None = None
+        self._cancel_token: Any = None
+        self._worker: _QueryWorker | None = None
         self._setup_ui()
         self._load_databases()
 
@@ -733,6 +755,7 @@ class SQLEditorWidget(QWidget):
         self._editor.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._editor.customContextMenuRequested.connect(self._show_editor_context_menu)
         # Syntax highlighting (respects config colors)
+        self._highlighter: SQLHighlighter | None
         if _cfg.get("editor.syntax_highlight", True):
             self._highlighter = SQLHighlighter(self._editor.document())
         else:
@@ -890,9 +913,7 @@ class SQLEditorWidget(QWidget):
         self._line_area.update()
 
     def _highlight_current_line(self) -> None:
-        from PySide6.QtGui import QTextEdit
-
-        extras = self._editor.selectedTexts()
+        extras = self._editor.extraSelections()
         self._editor.setExtraSelections([])
         if not extras:
             selection = QTextEdit.ExtraSelection()
@@ -914,8 +935,6 @@ class SQLEditorWidget(QWidget):
 
     def _bracket_match_extra_selection(self) -> QTextEdit.ExtraSelection | None:
         """Find and highlight matching bracket for the character at cursor."""
-        from PySide6.QtGui import QTextCursor, QTextEdit
-
         cursor = self._editor.textCursor()
         pos = cursor.position()
         text = self._editor.toPlainText()
@@ -976,9 +995,9 @@ class SQLEditorWidget(QWidget):
         top = round(
             self._editor.blockBoundingGeometry(block).translated(self._editor.contentOffset()).top()
         )
-        bottom = top + round(self._editor.blockBoundingRect(block).height())
 
-        while block.isValid() and top <= event.rect().bottom():
+        while block is not None and block.isValid() and top <= event.rect().bottom():
+            bottom = top + round(self._editor.blockBoundingRect(block).height())
             if block.isVisible() and bottom >= event.rect().top():
                 number = str(block_number + 1)
                 painter.setPen(QColor("#858585"))
@@ -992,7 +1011,6 @@ class SQLEditorWidget(QWidget):
                 )
             block = block.next()
             top = bottom
-            bottom = top + round(block.blockBoundingRect(block).height())
             block_number += 1
         painter.end()
 
@@ -1015,18 +1033,16 @@ class SQLEditorWidget(QWidget):
 
     def _load_databases(self) -> None:
         """Populate the database selector dropdown with available databases."""
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
         from open_navicat.dal.connection_pool import connection_pool
         from open_navicat.models import DatabaseInfo
+        from open_navicat.ui.async_runner import run_sync
 
         connector = connection_pool.get(self._connection_id)
         if not connector:
             return
 
         try:
-            dbs: list[DatabaseInfo] = pool_loop.run_until_complete(connector.list_databases())
+            dbs: list[DatabaseInfo] = run_sync(connector.list_databases())
             self._db_combo.clear()
             self._db_combo.addItem("(select database)", "")
             for db in dbs:
@@ -1044,9 +1060,7 @@ class SQLEditorWidget(QWidget):
         from PySide6.QtWidgets import QCompleter
 
         from open_navicat.config import config as _cfg
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
+        from open_navicat.ui.async_runner import run_sync
 
         if not _cfg.get("code_completion.enabled", True):
             return
@@ -1145,13 +1159,13 @@ class SQLEditorWidget(QWidget):
         # Add table names and column names from connected databases
         for db in dbs:
             try:
-                tables = pool_loop.run_until_complete(connector.list_tables(db.name))
+                tables = run_sync(connector.list_tables(db.name))
                 for t in tables:
                     words.append(f"`{db.name}`.`{t}`")
                     words.append(t)
                     # Fetch column names for this table
                     try:
-                        info = pool_loop.run_until_complete(connector.get_table_info(db.name, t))
+                        info = run_sync(connector.get_table_info(db.name, t))
                         for col in info.columns:
                             words.append(col.name)
                             words.append(f"`{t}`.`{col.name}`")
@@ -1225,9 +1239,70 @@ class SQLEditorWidget(QWidget):
         else:
             self._execute()
 
+    def _begin_execution(self) -> bool:
+        """Claim the single execution slot; ``False`` means one is already in flight."""
+        if self._executing:
+            return False
+        self._executing = True
+        return True
+
+    def _end_execution(self) -> None:
+        """Release the slot after the worker thread has finished."""
+        self._executing = False
+        self._running = False
+        self._set_running_state(False)
+        self._thread_id = None
+        self._worker = None
+        self._cancel_token = None
+
+    def _prepare_async_execution(self) -> None:
+        from open_navicat.services.query_engine import CancelToken
+
+        self._cancelled = False
+        self._cancel_token = CancelToken()
+        self._set_running_state(True)
+
+    def _launch_worker(
+        self,
+        job: Callable[[], Any],
+        on_result: Callable[[Any], None],
+        on_error: Callable[[str], None] | None = None,
+    ) -> None:
+        """Start ``job`` on a QThread and deliver its outcome on the GUI thread."""
+        worker = _QueryWorker(job, self)
+        self._worker = worker
+        worker.result_ready.connect(on_result)
+        worker.error_ready.connect(on_error or self._on_worker_error)
+
+        def _cleanup(done_worker: _QueryWorker = worker) -> None:
+            if self._worker is done_worker:
+                self._end_execution()
+            done_worker.deleteLater()
+
+        worker.finished.connect(_cleanup)
+        worker.start()
+
+    def _on_worker_error(self, message: str) -> None:
+        self._status_label.setText(t("sql_editor.status_error", error=message))
+
+    def _confirm_sql(self, sql: str) -> bool:
+        """Ask before executing anything that is not provably read-only."""
+        from open_navicat.utils.sql_formatter import requires_confirmation
+
+        if not requires_confirmation(sql):
+            return True
+        from open_navicat.ui.dialogs.confirm_sql_dialog import ConfirmSQLDialog
+
+        return bool(ConfirmSQLDialog(sql, self.window()).exec())
+
+    def _selected_database(self) -> str | None:
+        return str(self._db_combo.currentData() or "").strip() or None
+
     def _set_running_state(self, running: bool) -> None:
         self._running = running
-        self._btn_run.setMenu(self._run_menu if not running else None)
+        self._btn_run.setMenu(
+            self._run_menu if not running else None  # type: ignore[arg-type]
+        )
         if running:
             self._btn_run.setText("■ " + t("sql_editor.stop"))
             self._btn_run.setObjectName("dangerBtn")
@@ -1246,115 +1321,123 @@ class SQLEditorWidget(QWidget):
         self._btn_ai_run.style().polish(self._btn_ai_run)
 
     def _execute(self) -> None:
+        if not self._begin_execution():
+            return
+        self._run_statement()
+
+    def _run_statement(self) -> None:
         cursor = self._editor.textCursor()
         if cursor.hasSelection():
             sql = cursor.selectedText().strip()
         else:
             sql = self._editor.toPlainText().strip()
         if not sql:
+            self._end_execution()
             return
+        self._launch_statement(sql)
 
-        from open_navicat.utils.sql_formatter import classify_sql
-
-        if classify_sql(sql) in ("ddl", "dml"):
-            from open_navicat.ui.dialogs.confirm_sql_dialog import ConfirmSQLDialog
-
-            dlg = ConfirmSQLDialog(sql, self.window())
-            if not dlg.exec():
-                return
-
+    def _launch_statement(self, sql: str) -> None:
+        """Confirm, then execute one statement (or selection) asynchronously."""
+        if not self._confirm_sql(sql):
+            self._end_execution()
+            return
         connector = connection_pool.get(self._connection_id)
         if not connector:
             self._status_label.setText(t("sql_editor.status_disconnected"))
+            self._end_execution()
             return
 
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
+        from open_navicat.services.query_engine import query_engine
 
-        pool_loop = _pool_loop_getter()
-
-        self._cancelled = False
-        self._set_running_state(True)
+        self._prepare_async_execution()
+        token = self._cancel_token
+        db_name = self._selected_database()
+        connection_id = self._connection_id
         self._status_label.setText(t("sql_editor.status_running"))
 
-        db_name = self._db_combo.currentData() or ""
-        if db_name:
-            pool_loop.run_until_complete(connector.execute(f"USE `{db_name}`"))
+        def _job() -> tuple[QueryResult, QueryResult | None]:
+            result = query_engine.execute(connection_id, sql, cancel_token=token, database=db_name)
+            explain_result: QueryResult | None = None
+            if result.success and result.is_select and not token.is_canceled():
+                explain_result = query_engine.execute(
+                    connection_id, f"EXPLAIN {sql}", cancel_token=token, database=db_name
+                )
+            return result, explain_result
 
-        try:
-            # Get thread ID for cancellation
-            tid_result = pool_loop.run_until_complete(connector.execute("SELECT CONNECTION_ID()"))
-            self._thread_id = tid_result.rows[0][0] if tid_result.rows else None
-
-            if self._cancelled:
-                return
-
-            result: QueryResult = pool_loop.run_until_complete(connector.execute(sql))
+        def _handle(payload: tuple[QueryResult, QueryResult | None]) -> None:
+            result, explain_result = payload
             self._result = result
+            self._explain_result = explain_result
             self._display_result(result)
             self.executed.emit(result)
 
-            if result.is_select:
-                try:
-                    explain_result = pool_loop.run_until_complete(
-                        connector.execute(f"EXPLAIN {sql}")
-                    )
-                    self._explain_result = explain_result
-                except Exception:
-                    self._explain_result = None
-            else:
-                self._explain_result = None
-        finally:
-            self._set_running_state(False)
-            self._thread_id = None
+        self._launch_worker(_job, _handle)
 
     @Slot()
     def _execute_all(self) -> None:
+        if not self._begin_execution():
+            return
+        self._run_statements()
+
+    def _run_statements(self) -> None:
         sql = self._editor.toPlainText().strip()
         if not sql:
+            self._end_execution()
+            return
+        # Same fail-closed confirmation as single-statement execution.  The
+        # whole batch is checked before any of it reaches the server.
+        if not self._confirm_sql(sql):
+            self._end_execution()
             return
         connector = connection_pool.get(self._connection_id)
         if not connector:
             self._status_label.setText(t("sql_editor.status_disconnected"))
+            self._end_execution()
             return
         import sqlparse
 
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
+        statements = [s.strip() for s in sqlparse.split(sql) if s.strip()]
+        if not statements:
+            self._end_execution()
+            return
 
-        pool_loop = _pool_loop_getter()
+        from open_navicat.services.query_engine import query_engine
 
-        self._cancelled = False
-        self._set_running_state(True)
+        self._prepare_async_execution()
+        token = self._cancel_token
+        db_name = self._selected_database()
+        connection_id = self._connection_id
         self._status_label.setText(t("sql_editor.status_running_multi"))
 
-        try:
-            # Get thread ID for cancellation
-            tid_result = pool_loop.run_until_complete(connector.execute("SELECT CONNECTION_ID()"))
-            self._thread_id = tid_result.rows[0][0] if tid_result.rows else None
-
-            db_name = self._db_combo.currentData() or ""
-            if db_name:
-                pool_loop.run_until_complete(connector.execute(f"USE `{db_name}`"))
-
-            statements = [s.strip() for s in sqlparse.split(sql) if s.strip()]
-            results = []
-            for stmt in statements:
-                if self._cancelled:
+        def _job() -> list[QueryResult]:
+            results: list[QueryResult] = []
+            for index, stmt in enumerate(statements):
+                if token.is_canceled():
                     break
-                r = pool_loop.run_until_complete(connector.execute(stmt))
-                results.append(r)
-                if not r.success:
-                    self._status_label.setText(t("sql_editor.status_error", error=r.error_message))
+                # The combo database selects the starting context only; a
+                # script's own USE may then move subsequent statements.
+                result = query_engine.execute(
+                    connection_id,
+                    stmt,
+                    cancel_token=token,
+                    database=db_name if index == 0 else None,
+                )
+                results.append(result)
+                if not result.success:
                     break
+            return results
+
+        def _handle(results: list[QueryResult]) -> None:
             if results:
                 self._result = results[-1]
                 self._display_result(results[-1])
-                self._status_label.setText(
-                    t("sql_editor.status_executed", done=len(results), total=len(statements))
-                )
+                if results[-1].success:
+                    self._status_label.setText(
+                        t("sql_editor.status_executed", done=len(results), total=len(statements))
+                    )
             self.executed.emit(results[-1] if results else None)
-        finally:
-            self._set_running_state(False)
-            self._thread_id = None
+
+        self._launch_worker(_job, _handle)
 
     def _insert_completion(self, text: str) -> None:
         """Insert a completion from the autocomplete popup."""
@@ -1391,7 +1474,7 @@ class SQLEditorWidget(QWidget):
             self,
             t("sql_editor.export_title"),
             "query_result",
-            "CSV 文件 (*.csv);;Excel 文件 (*.xlsx);;JSON 文件 (*.json)",
+            f"{t('common.filter.csv')};;{t('common.filter.excel')};;{t('common.filter.json')}",
         )
         if not path:
             return
@@ -1844,17 +1927,9 @@ class SQLEditorWidget(QWidget):
         if not selected:
             self._execute()
             return
-        connector = connection_pool.get(self._connection_id)
-        if not connector:
-            self._status_label.setText(t("sql_editor.status_disconnected"))
+        if not self._begin_execution():
             return
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
-        result = pool_loop.run_until_complete(connector.execute(selected))
-        self._result = result
-        self._display_result(result)
-        self.executed.emit(result)
+        self._launch_statement(selected)
 
     def _execute_explain(self) -> None:
         sql = self._editor.toPlainText().strip()
@@ -1863,13 +1938,32 @@ class SQLEditorWidget(QWidget):
         if not sql:
             return
         connector = connection_pool.get(self._connection_id)
-        if connector:
-            from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
+        if not connector:
+            return
+        if not self._begin_execution():
+            return
+        if not self._confirm_sql(sql):
+            self._end_execution()
+            return
 
-            pool_loop = _pool_loop_getter()
-            explain_sql = f"EXPLAIN {sql}"
-            result = pool_loop.run_until_complete(connector.execute(explain_sql))
+        from open_navicat.services.query_engine import query_engine
+
+        self._prepare_async_execution()
+        token = self._cancel_token
+        db_name = self._selected_database()
+        connection_id = self._connection_id
+        self._status_label.setText(t("sql_editor.status_running"))
+
+        def _job() -> QueryResult:
+            return query_engine.execute(
+                connection_id, f"EXPLAIN {sql}", cancel_token=token, database=db_name
+            )
+
+        def _handle(result: QueryResult) -> None:
             self._result = result
+            if not result.success:
+                self._display_result(result)
+                return
             # Render EXPLAIN output as plan text
             lines = []
             for row in result.rows:
@@ -1877,20 +1971,18 @@ class SQLEditorWidget(QWidget):
             self._plan_text.setPlainText("\n".join(lines))
             self._switch_result_tab("execution_plan")
 
+        self._launch_worker(_job, _handle)
+
     def _stop_execution(self) -> None:
         if not self._running:
             return
         self._cancelled = True
-        connector = connection_pool.get(self._connection_id)
-        if connector and self._thread_id:
-            try:
-                from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-                pool_loop = _pool_loop_getter()
-                pool_loop.run_until_complete(connector.execute(f"KILL QUERY {self._thread_id}"))
-            except Exception as e:
-                _log.debug("Failed to kill query: %s", e)
-        self._set_running_state(False)
+        token = self._cancel_token
+        if token is not None:
+            # Cooperative, thread-safe: QueryEngine races the query against
+            # this token and cancels it without blocking the GUI thread.
+            token.cancel()
+        self._status_label.setText(t("sql_editor.status_running"))
 
     # ---- public accessors ----
 

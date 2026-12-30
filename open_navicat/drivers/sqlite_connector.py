@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from decimal import Decimal
+from typing import Any
 
 import aiosqlite
 
@@ -35,7 +36,7 @@ def _adapt_params(params) -> tuple:
     """
     if not params:
         return tuple(params or ())
-    out = []
+    out: list[Any] = []
     for value in params:
         if isinstance(value, Decimal):
             out.append(float(value))
@@ -211,38 +212,35 @@ class SQLiteConnector(BaseConnector):
             return QueryResult(success=False, error_message="Not connected")
         start = time.monotonic()
         try:
-            # Determine if SELECT
-            stripped = sql.strip().upper()
-            is_select = (
-                stripped.startswith("SELECT")
-                or stripped.startswith("PRAGMA")
-                or stripped.startswith("EXPLAIN")
-            )
-
-            if is_select:
-                cursor = await self._db.execute(sql, _adapt_params(params))
+            cursor = await self._db.execute(sql, _adapt_params(params))
+            # Whether a statement returns rows is a property of the statement,
+            # not of its first keyword: `WITH ... SELECT` and
+            # `INSERT ... RETURNING` both produce a result set, while a plain
+            # `INSERT` does not.  Sniffing the prefix dropped the rows of
+            # every CTE and made `RETURNING` fail with "cannot commit
+            # transaction - SQL statements in progress".  `cursor.description`
+            # is the driver's own answer to the question.
+            if cursor.description:
                 rows = await cursor.fetchall()
-                columns = []
-                if cursor.description:
-                    for i, desc in enumerate(cursor.description):
-                        columns.append(
-                            ColumnMeta(
-                                name=desc[0],
-                                table_name="",
-                                data_type="TEXT",
-                                ordinal_position=i + 1,
-                            )
-                        )
+                columns = [
+                    ColumnMeta(
+                        name=desc[0],
+                        table_name="",
+                        data_type="TEXT",
+                        ordinal_position=i + 1,
+                    )
+                    for i, desc in enumerate(cursor.description)
+                ]
+                await self._db.commit()
                 elapsed = (time.monotonic() - start) * 1000
                 return QueryResult(
                     success=True,
                     columns=columns,
-                    rows=[tuple(r) for r in rows],
-                    row_count=len(rows),
+                    rows=[list(r) for r in rows],
+                    row_count=len(list(rows)),
                     execution_time_ms=elapsed,
                 )
             else:
-                cursor = await self._db.execute(sql, _adapt_params(params))
                 await self._db.commit()
                 elapsed = (time.monotonic() - start) * 1000
                 return QueryResult(
@@ -317,10 +315,11 @@ class SQLiteConnector(BaseConnector):
         if not self._db:
             return []
         cursor = await self._db.execute(sql, params or ())
-        return await cursor.fetchall()
+        return [tuple(row) for row in await cursor.fetchall()]
 
     async def _fetch_one(self, sql: str, params: tuple | None = None) -> tuple | None:
         if not self._db:
             return None
         cursor = await self._db.execute(sql, params or ())
-        return await cursor.fetchone()
+        row = await cursor.fetchone()
+        return tuple(row) if row is not None else None

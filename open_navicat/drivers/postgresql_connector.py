@@ -191,6 +191,9 @@ class PostgreSQLConnector(BaseConnector):
         #: separate connection; the cache keeps tree expansion from opening a
         #: new session per node.  ``disconnect`` closes every entry.
         self._database_links: dict[str, asyncpg.Connection] = {}
+        #: Database used by the next :meth:`execute` call (a sibling session
+        #: may be selected without disturbing metadata reads on the pool).
+        self._query_database: str = self._bound_database()
 
     # ---- connection lifecycle ----
 
@@ -204,7 +207,7 @@ class PostgreSQLConnector(BaseConnector):
         Pool creation and the on-demand sibling connections must agree on
         host/port/credentials/timeouts, so both derive them from here.
         """
-        return {
+        options: dict[str, object] = {
             "host": self._info.host,
             "port": self._info.port or 5432,
             "user": self._info.user,
@@ -212,6 +215,36 @@ class PostgreSQLConnector(BaseConnector):
             "database": database,
             "timeout": self._info.connect_timeout,
         }
+        ssl_option = self._ssl_option()
+        if ssl_option is not None:
+            options["ssl"] = ssl_option
+        return options
+
+    def _ssl_option(self) -> object | None:
+        """The asyncpg ``ssl`` setting, or ``None`` when the profile has SSL off.
+
+        ``ssl_mode`` controls verification explicitly: ``verify-full`` checks
+        the certificate chain and hostname, ``verify-ca`` checks the chain,
+        and ``require`` encrypts without certificate verification (legacy
+        compatibility mode, flagged on the profile).
+        """
+        if not self._info.use_ssl:
+            return None
+        mode = self._info.effective_ssl_mode()
+        if mode == "require" and not (self._info.ssl_ca or self._info.ssl_cert):
+            return "require"
+        import ssl as ssl_module
+
+        context = ssl_module.create_default_context(cafile=self._info.ssl_ca or None)
+        if mode == "require":
+            context.check_hostname = False
+            context.verify_mode = ssl_module.CERT_NONE
+        elif mode == "verify-ca":
+            context.check_hostname = False
+            context.verify_mode = ssl_module.CERT_REQUIRED
+        if self._info.ssl_cert:
+            context.load_cert_chain(self._info.ssl_cert, self._info.ssl_key or None)
+        return context
 
     async def connect(self) -> bool:
         if asyncpg is None:
@@ -228,6 +261,7 @@ class PostgreSQLConnector(BaseConnector):
                 min_size=self._info.pool_min,
                 max_size=self._info.pool_max,
             )
+            self._query_database = self._bound_database()
             return True
         except Exception as exc:
             self._last_error = exc
@@ -303,11 +337,30 @@ class PostgreSQLConnector(BaseConnector):
             return
         yield await self._database_connection(target)
 
+    def current_database(self) -> str:
+        return self._query_database
+
+    async def use_database(self, database: str) -> None:
+        """Bind subsequent :meth:`execute` calls to ``database``.
+
+        PostgreSQL sessions are database-scoped, so switching uses (and
+        validates) a cached sibling connection instead of issuing an invalid
+        ``USE`` statement.
+        """
+        target = (database or "").strip() or self._bound_database()
+        if target == self._bound_database():
+            self._require_pool()
+            self._query_database = target
+            return
+        self._require_pool()
+        await self._database_connection(target)
+        self._query_database = target
+
     async def is_connected(self) -> bool:
         if not self._pool:
             return False
         try:
-            async with self._require_pool().acquire() as conn:
+            async with self._connection(self._query_database) as conn:
                 return not conn.is_closed()
         except Exception:
             return False
@@ -335,9 +388,7 @@ class PostgreSQLConnector(BaseConnector):
             for r in rows
         ]
 
-    def _note_listing_failure(
-        self, operation: str, database: str, exc: BaseException
-    ) -> None:
+    def _note_listing_failure(self, operation: str, database: str, exc: BaseException) -> None:
         """Record and log a failed listing instead of hiding it.
 
         Listing methods still return ``[]`` so the object tree keeps rendering,
@@ -694,7 +745,10 @@ class PostgreSQLConnector(BaseConnector):
         result = QueryResult()
         start = time.perf_counter()
         try:
-            async with self._require_pool().acquire() as conn:
+            self._require_pool()
+            # ``execute`` is the user-query path: it must follow the database
+            # selected for this connector, not always the profile's bound pool.
+            async with self._connection(self._query_database) as conn:
                 if _looks_multi_statement(sql):
                     tag = await conn.execute(sql)
                     result.affected_rows = _parse_cmd_tag(tag)
@@ -752,7 +806,9 @@ class PostgreSQLConnector(BaseConnector):
         now lists.
         """
         _ = database
-        order = f'ORDER BY {quote_identifier(order_by, "postgresql")} {order_dir}' if order_by else ""
+        order = (
+            f'ORDER BY {quote_identifier(order_by, "postgresql")} {order_dir}' if order_by else ""
+        )
         ref = quote_qualified(table, "postgresql")
         sql = f"SELECT * FROM {ref} {order} LIMIT $1 OFFSET $2"
         return await self.execute(sql, (limit, offset))

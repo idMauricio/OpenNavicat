@@ -1,6 +1,6 @@
 # OpenNavicat
 
-**CLI-First, AI-Native** database management tool (Navicat alternative).  
+**CLI-First, AI-Native** database management tool (Navicat alternative).
 Python 3.10+ | Poetry | MySQL + PostgreSQL + SQLite + DuckDB + SQL Server + ClickHouse + Oracle + MongoDB + Redis | Typer + Rich (CLI) | PySide6 (GUI)
 
 ## Quick start
@@ -10,9 +10,9 @@ poetry install                                    # install dependencies
 poetry install --extras postgresql                # with PostgreSQL support
 poetry install --extras "mongodb redis"           # with MongoDB + Redis support
 poetry install --extras "sqlserver clickhouse oracle"   # with SQL Server / ClickHouse / Oracle drivers
-poetry run opennavicat                            # CLI mode (79 commands)
+poetry run opennavicat                            # CLI mode (115 commands, 19 groups)
 poetry run opennavicat gui                        # GUI mode
-poetry run pytest tests/unit/ -v                  # unit tests (1456)
+poetry run pytest tests/unit/ -v                  # unit tests (2464)
 poetry run pytest tests/integration/ -v           # integration tests (16, needs Docker)
 ```
 
@@ -31,9 +31,10 @@ poetry build                                      # build sdist + wheel
 - **Entry points** (`pyproject.toml` → `open_navicat.main`):
   - `cli_main()` — CLI (default; routes `gui` arg to GUI)
   - `main()` — GUI via `Application.run()`
-- **CLI subcommand groups** (`open_navicat/cli/app.py`): `conn`, `query`, `plugin`, `schema`, `data`, `backup`, `ai`, `snippet`, `cloud`, `sql`, `template`, `mcp` (+ `init` leaf command, + `ask` alias for `ai`)
+- **CLI subcommand groups** (`open_navicat/cli/app.py`): `conn`, `query`, `plugin`, `schema`, `data`, `backup`, `ai`, `snippet`, `cloud`, `sql`, `template`, `mcp`, `migrate`, `policy`, `audit`, `workspace`, `update`, `batch` (+ `init` leaf command, + `ask` alias for `ai`)
   - Each group is a `typer.Typer()` instance registered via `app.add_typer()`
-  - 79 commands total (conn 12, plugin 12, ai 15, backup 9, schema 8, query 6, data 6, snippet 4, sql 2, template 2, cloud 1, mcp 1, init 1)
+  - 115 commands total (conn 14, ai 15, plugin 12, backup 9, schema 8, query 6, data 6, mcp 6, migrate 6, update 6, batch 7, snippet 4, policy 4, audit 4, sql 2, template 2, workspace 2, cloud 1, init 1)
+  - `cli/dispatch.py` imports only the group being run; `cli/app.py` stays the reflection source for `scripts/gen_docs.py`
   - `ask` re-registers `ai_app`, so its 15 subcommands are aliases — count them once, not twice
 - **Service layer** (`open_navicat/services/`): singleton-per-module pattern
   - `ai_service` — LLM integration with ReAct agent, Schema RAG, chat persistence
@@ -87,7 +88,7 @@ AI features include:
 
 ## Testing
 
-- **1456 unit tests**: services, DAL, models, CLI, i18n, GUI, utils (all mock-based)
+- **2464 unit tests**: services, DAL, models, CLI, i18n, GUI, utils, plus adversarial SQL/Redis corpora, seeded property tests, LLM cassette replay, in-process SQLite/DuckDB runs and doc/i18n drift gates
 - **16 integration tests**: MySQL 8.0 + PostgreSQL 16 via testcontainers (requires Docker)
 - Run integration tests: `pytest tests/integration/ -v` (auto-skips if Docker unavailable)
 - Password encryption tests need `cryptography` — safe to mock

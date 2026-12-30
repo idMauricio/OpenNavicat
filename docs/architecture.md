@@ -1,71 +1,74 @@
-# OpenNavicat 架构设计
+# OpenNavicat Architecture Design
 
-> 版本: 0.5.0 | 更新: 2026-07-02
+> Version: 0.14.0 | Updated: 2026-12-30
 
-## 1. 设计哲学
+## 1. Design Philosophy
 
 ```
 CLI-First + AI-Native + GUI-Optional
 ```
 
-| 原则 | 含义 |
+| Principle | Meaning |
 |------|------|
-| **CLI-First** | 所有功能优先通过 CLI 暴露；GUI 是 CLI 的可视化前端 |
-| **AI-Native** | LLM 是一等公民，自然语言是第一查询语言 |
-| **API-Driven** | Core Library 是公共 API，CLI / GUI / AI Agent 都调用同一套接口 |
-| **Async by Default** | 所有数据库操作异步 (aiomysql/asyncpg)，不阻塞任何接口 |
+| **CLI-First** | All functionality is exposed via CLI first; the GUI is a visual front-end for the CLI |
+| **AI-Native** | LLMs are first-class citizens; natural language is the first query language |
+| **API-Driven** | The Core Library is the public API; CLI / GUI / AI Agent all call the same interface |
+| **Async by Default** | All database operations are asynchronous (aiomysql/asyncpg), blocking no interface |
 
-## 2. 整体架构
+## 2. Overall Architecture
 
 ```
                          ┌──────────────────────────┐
                          │     AI Agent / LLM       │
-                         │  (自然语言 → 操作)        │
+                         │  (natural language → ops) │
                          └──────────┬───────────────┘
-                                    │ 调用 CLI 命令
+                                    │ invokes CLI commands
                          ┌──────────▼───────────────┐
                          │        CLI (Typer)        │
-                         │  核心交互接口，50+ 子命令   │
+                         │  core interface, 115 cmds  │
                          └──────────┬───────────────┘
                                     │
               ┌─────────────────────┼─────────────────────┐
               │                     │                     │
     ┌─────────▼──────┐   ┌─────────▼──────┐   ┌─────────▼──────┐
-    │    GUI          │   │  Core Library  │   │  CI/CD / 脚本  │
+    │    GUI          │   │  Core Library  │   │  CI/CD / scripts│
     │  (PySide6)      │   │  (open_navicat)│   │  (GitHub Actions│
-    │  可选前端       │   │  所有业务逻辑  │   │   /PyInstaller) │
+    │  optional UI    │   │  all business  │   │   /PyInstaller) │
     └─────────────────┘   └────────┬───────┘   └────────────────┘
                                    │
            ┌────────────────────────┼────────────────────────┐
            │                        │                        │
      ┌─────▼──────┐        ┌───────▼──────┐        ┌───────▼──────┐
      │ Services   │        │  DAL         │        │  Utils       │
-     │ 连接管理    │        │ MySQL连接器   │        │ SQL 生成     │
-     │ 查询引擎   │        │ PostgreSQL连接│        │ SQL 美化     │
-     │ 元数据     │        │ MongoDB连接器 │        │ 密码加密     │
-     │ AI服务     │        │ Redis连接器   │        │ 输出格式化   │
-     │ 备份服务   │        │ SSH隧道      │        │              │
-     │ 同步引擎   │        │ 本地SQLite   │        │              │
-     │ 调度器     │        │              │        │              │
+     │ Connections │        │ MySQL conn   │        │ SQL build    │
+     │ Query engine│        │ PostgreSQL   │        │ SQL format   │
+     │ Metadata    │        │ MongoDB conn │        │ Password enc │
+     │ AI service  │        │ Redis conn   │        │ Output fmt   │
+     │ Backup      │        │ SSH tunnel   │        │              │
+     │ Sync engine │        │ Local SQLite │        │              │
+     │ Scheduler   │        │              │        │              │
      └────────────┘        └──────────────┘        └──────────────┘
 ```
 
-## 3. 核心模块依赖关系
+## 3. Core Module Dependencies
 
 ```
 main.py
-  ├─ cli/app.py          (Typer CLI 入口)
-  │   ├─ conn_cmd.py     ──→ services/connection_manager ──→ dal/connection_pool.py
-  │   ├─ query_cmd.py    ──→ services/query_engine       ──→ dal/mysql_connector.py
-  │   ├─ schema_cmd.py   ──→ services/metadata_service   ──→ dal/mysql_connector.py
-  │   ├─ data_cmd.py     ──→ services/query_engine       ──→ dal/mysql_connector.py
-  │   ├─ backup_cmd.py   ──→ services/backup_service      ──→ subprocess(mysqldump/pg_dump)
-  │   ├─ ai_cmd.py       ──→ services/ai_service          ──→ httpx/OpenAI
-  │   ├─ snippet_cmd.py  ──→ dal/local_config              (SQLite snippets table)
-  │   └─ cloud_cmd.py    ──→ services/cloud_discovery      (cloud provider APIs)
+  ├─ cli_main.py         (CLI entry: --version/gui short-circuit here)
+  │   ├─ cli/dispatch.py (imports only the invoked group, see 4.2.1)
+  │   └─ cli/app.py      (Typer CLI entry, for reflection/help/unknown)
+  │       ├─ conn_cmd.py     ──→ services/connection_manager ──→ dal/connection_pool.py
+  │       ├─ query_cmd.py    ──→ services/query_engine       ──→ dal/mysql_connector.py
+  │       ├─ schema_cmd.py   ──→ services/metadata_service   ──→ dal/mysql_connector.py
+  │       ├─ data_cmd.py     ──→ services/query_engine       ──→ dal/mysql_connector.py
+  │       ├─ backup_cmd.py   ──→ services/backup_service      ──→ subprocess(mysqldump/pg_dump)
+  │       ├─ ai_cmd.py       ──→ services/ai_service          ──→ httpx/OpenAI
+  │       ├─ snippet_cmd.py  ──→ dal/local_config              (SQLite snippets table)
+  │       └─ cloud_cmd.py    ──→ services/cloud_discovery      (cloud provider APIs)
   │
-  └─ app.py              (QApplication, GUI 入口)
+  └─ app.py              (QApplication, GUI entry)
       └─ ui/main_window.py
+          ├─ ui/async_runner.py            (only channel: GUI thread ↔ coroutines/workers)
           ├─ ui/widgets/object_browser.py  ──→ services/metadata_service
           ├─ ui/widgets/sql_editor.py      ──→ services/query_engine
           ├─ ui/widgets/table_viewer.py    ──→ services/query_engine
@@ -73,118 +76,170 @@ main.py
           └─ ui/dialogs/snippet_manager.py   ──→ dal/local_config
 ```
 
-## 4. 分层职责
+`open_navicat/flags.py` sits at L0: read-only environment variables, referenceable from any layer,
+and the parsing rules for switches such as `OPENNAVICAT_AI_DEBUG` and `OPENNAVICAT_LAZY_CLI` are written only once.
 
-### 4.1 UI 层 (open_navicat/ui/)
+## 4. Layered Responsibilities
 
-| 组件 | 职责 | 调用服务 |
+### 4.1 UI Layer (open_navicat/ui/)
+
+| Component | Responsibility | Services Called |
 |------|------|----------|
-| `MainWindow` | 主窗口框架、菜单、Tab 工作区 | — |
-| `ObjectBrowser` | 连接树（分组/搜索/拖放）、数据库对象浏览、右键菜单（表/视图/存储过程/查询 + 表列表面板） | `MetadataService`, `local_db` |
-| `SQLEditorWidget` | SQL 编辑、执行、结果查看 | `QueryEngine` |
-| `TableViewerWidget` | 数据网格/表单视图、分页、编辑、筛选、BLOB 查看 | `QueryEngine` |
-| `ConnectionDialog` | 连接编辑表单 | `ConnectionManager` |
-| `SnippetManagerDialog` | 代码片段编辑/管理 (CRUD + 变量替换) | `local_db` |
-| `BlobViewerDialog` | BLOB 图片/文本/十六进制查看 | — |
-| `QueryBuilderWidget` | 可视化拖拽 SQL 查询构建器 | `metadata_service` |
-| `QueryCompareDialog` | 并排 SQL 对比 | — |
+| `MainWindow` | Main window frame, menus, Tab workspace | — |
+| `ObjectBrowser` | Connection tree (grouping/search/drag-and-drop), database object browsing, context menu (tables/views/stored procedures/queries + table list panel) | `MetadataService`, `local_db` |
+| `SQLEditorWidget` | SQL editing, execution, result viewing | `QueryEngine` |
+| `TableViewerWidget` | Data grid/form view, pagination, editing, filtering, BLOB viewing | `QueryEngine` |
+| `ConnectionDialog` | Connection editing form | `ConnectionManager` |
+| `SnippetManagerDialog` | Snippet editing/management (CRUD + variable substitution) | `local_db` |
+| `BlobViewerDialog` | BLOB image/text/hexadecimal viewing | — |
+| `QueryBuilderWidget` | Visual drag-and-drop SQL query builder | `metadata_service` |
+| `QueryCompareDialog` | Side-by-side SQL comparison | — |
+| `ui/async_runner.py` | The sole channel between the GUI thread and coroutines/worker threads: `run_sync` (connection-pool coroutine), `AsyncCall` (signals back to the main thread), `call_async` | `dal.connection_pool` |
 
-### 4.2 CLI 层 (open_navicat/cli/)
+### 4.2 CLI Layer (open_navicat/cli/)
 
-| 命令组 | 入口文件 | 子命令数 | 说明 |
+| Command Group | Entry File | Subcommand Count | Description |
 |--------|----------|----------|------|
-| `conn` | `conn_cmd.py` | 12 | list/add/edit/remove/test/open/close/export/import + group list/rename/delete |
+| `init` | `init_cmd.py` | 1 | Interactive initialization wizard (top-level command) |
+| `conn` | `conn_cmd.py` | 14 | list/add/edit/remove/test/open/close/engines/export/import/import-from + group list/rename/delete |
 | `query` | `query_cmd.py` | 6 | run/file/explain/nl/history/stream |
-| `schema` | `schema_cmd.py` | 7 | list/show/create/diff/sync/design + databases |
-| `data` | `data_cmd.py` | 4 | browse/export/import/generate |
-| `backup` | `backup_cmd.py` | 9 | create/restore/list/schedule/delete/history/jobs/job-remove/job-toggle |
-| `ai` | `ai_cmd.py` | 15 | ask/optimize/explain/fix/chat/tables/agent/config/test/chat-history/schema/build/data-quality/anomaly/review |
+| `plugin` | `plugin_cmd.py` | 12 | list/info/verify/inspect/install/uninstall/enable/disable/keygen/key-list/key-add/key-remove |
+| `schema` | `schema_cmd.py` | 8 | databases/list/show/create/diff/sync/design/snapshot |
+| `data` | `data_cmd.py` | 6 | browse/export/import/generate/sync/compare |
+| `backup` | `backup_cmd.py` | 9 | create/restore/list/delete/history/schedule/jobs/job-remove/job-toggle |
+| `ai` | `ai_cmd.py` | 15 | ask/optimize/explain/fix/chat/tables/agent/config/test/chat-history/schema/build/data-quality/anomaly/review (there is also a top-level `ask` alias, not counted twice) |
 | `snippet` | `snippet_cmd.py` | 4 | list/add/remove/show |
 | `cloud` | `cloud_cmd.py` | 1 | discover |
-| `snippet` | `snippet_cmd.py` | 4 | list/add/remove/show |
+| `sql` | `sql_cmd.py` | 2 | translate/optimize |
+| `template` | `template_cmd.py` | 2 | list/generate |
+| `mcp` | `mcp_cmd.py` | 6 | serve + approvals list/show/approve/deny/watch |
+| `migrate` | `migrate_cmd.py` | 6 | plan/list/show/review/apply/rollback |
+| `policy` | `security_cmd.py` | 4 | show/explain/validate/init |
+| `audit` | `security_cmd.py` | 4 | list/show/verify/export |
+| `workspace` | `workspace_cmd.py` | 2 | init/status |
+| `update` | `update_cmd.py` | 6 | check/download/install/status/ignore/config |
 
-### 4.3 服务层 (open_navicat/services/)
+In total there are 19 command groups and 115 executable subcommands; `docs/CLI_REFERENCE.md` is
+generated by `scripts/gen_docs.py` via reflection over the Typer app, and CI uses `--check` to prevent documentation drift.
 
-| 服务 | 职责 | 关键类/方法 |
+#### 4.2.1 Single-Group Import (Lazy Loading)
+
+`cli/app.py` imports all 19 command groups, and each group brings its own service layer along, so every command has to pay for the entire
+command surface. `cli/dispatch.py` maintains a "group name → module/attribute" mapping; under `OPENNAVICAT_LAZY_CLI` (on by default), `cli_main.py` imports only the
+group being invoked, then rebuilds an isomorphic click command tree from a temporary Typer root containing only that group —
+usage, help, and error codes therefore match the full application exactly (groups that have only
+one subcommand, such as `cloud`, still show help rather than executing directly).
+
+Unknown group names, root-level options (`--version`/`--fun`), and `gui` still go through the full application, and error messages stay unchanged.
+`tests/unit/test_cli_dispatch.py` compares the registry directly against the real Typer app to prevent the two sides from drifting;
+the same test asserts via a subprocess that `open_navicat.cli.app` is not imported after single-group execution.
+
+Measured (`python -m open_navicat.cli_main ...`, best of 3 runs): `--version` 0.04s;
+`sql/query/ai/conn --help` about 0.25s; full application `--help` about 0.39s. The command-group modules themselves still
+import their service layers (`sql_dialect` ~90ms and `ai_service` ~60ms have already been moved into function bodies); pushing down further
+is a matter for future optimization.
+
+`policy`, `audit`, and `mcp approvals` share the singleton context of `open_navicat/security/`
+(`context.get_policy/get_approvals/get_audit`), so the MCP process and the CLI process see the same
+policy file, the same approval queue, and the same audit chain.
+
+### 4.3 Service Layer (open_navicat/services/)
+
+| Service | Responsibility | Key Classes/Methods |
 |------|------|-------------|
-| `ConnectionManager` | 连接生命周期 | `connect()`, `disconnect()`, `list_saved()` |
-| `QueryEngine` | SQL 执行与解释 + 查询结果缓存 | `execute()`, `explain()`, `explain_format_json()` |
-| `QueryCache` | LRU 查询结果缓存 (TTL 60s, max 256) | `get()`, `set()`, `invalidate()` |
-| `QueryCache` | LRU 查询结果缓存 (TTL 60s, max 256) | `get()`, `set()`, `invalidate()` |
-| `MetadataService` | Schema 信息 | `list_databases()`, `get_table_info()`, `list_tables()` |
-| `AIService` | LLM 集成 (含 Function Calling + 多轮 Schema 设计 + 数据质量/异常检测/SQL Review) | `nl2sql()`, `optimize()`, `agent()`, `design_schema_iterative()`, `chat()`, `data_quality()`, `anomaly_detection()`, `sql_review()` |
-| `BackupService` | 备份/恢复 | `backup()`, `restore()`, `schedule_backup()` (mysqldump + pg_dump) |
-| `SyncEngine` | 结构对比与同步 | `compare_schemas()`, `sync_schema()`, `generate_sync_sql()` (MySQL/PostgreSQL) |
-| `DataSyncEngine` | 数据对比与同步 (含增量同步) | `compare_tables()`, `sync_data()`, `generate_sync_script()` (MySQL/PostgreSQL) |
-| `AutomationService` | 定时调度 | `add_job()`, `remove_job()`, `list_jobs()` (APScheduler, backup/query/sync) |
-| `CloudDiscoveryService` | 云数据库发现 (AWS 存根) | `discover_aws()`, `discover_all()` |
+| `ConnectionManager` | Connection lifecycle | `connect()`, `disconnect()`, `list_saved()` |
+| `QueryEngine` | SQL execution and explanation + query result caching | `execute()`, `explain()`, `explain_format_json()` |
+| `QueryCache` | LRU query result cache (TTL 60s, max 256) | `get()`, `set()`, `invalidate()` |
+| `QueryCache` | LRU query result cache (TTL 60s, max 256) | `get()`, `set()`, `invalidate()` |
+| `MetadataService` | Schema information | `list_databases()`, `get_table_info()`, `list_tables()` |
+| `AIService` | LLM integration (incl. Function Calling + multi-turn Schema design + data quality/anomaly detection/SQL Review) | `nl2sql()`, `optimize()`, `agent()`, `design_schema_iterative()`, `chat()`, `data_quality()`, `anomaly_detection()`, `sql_review()` |
+| `BackupService` | Backup/restore | `backup()`, `restore()`, `schedule_backup()` (mysqldump + pg_dump) |
+| `SyncEngine` | Structure comparison and synchronization | `compare_schemas()`, `sync_schema()`, `generate_sync_sql()` (MySQL/PostgreSQL) |
+| `DataSyncEngine` | Data comparison and synchronization (incl. incremental sync) | `compare_tables()`, `sync_data()`, `generate_sync_script()` (MySQL/PostgreSQL) |
+| `AutomationService` | Scheduled job scheduling | `add_job()`, `remove_job()`, `list_jobs()` (APScheduler, backup/query/sync) |
+| `CloudDiscoveryService` | Cloud database discovery (AWS stub) | `discover_aws()`, `discover_all()` |
+| `MigrationStore` | Reviewable change files (plan/review/apply/rollback) | `plan()`, `drift()`, `apply()`, `rollback()` |
 
-### 4.4 数据访问层 (open_navicat/dal/)
+### 4.2.1 Security Layer (open_navicat/security/)
 
-| 模块 | 技术 | 职责 |
-|------|------|------|
-| `MySQLConnector` | aiomysql | MySQL/MariaDB 异步连接、查询、元数据 |
-| `PostgreSQLConnector` | asyncpg | PostgreSQL 异步连接、查询、元数据 |
-| `MongoConnector` | motor | MongoDB 异步连接，schema 从文档推断 |
-| `RedisConnector` | redis.asyncio | Redis 异步连接，key 浏览 + 基础命令 |
-| `DuckDBConnector` | duckdb | 嵌入式分析数据库，本地文件 |
-| `SQLiteConnector` | aiosqlite | SQLite 异步连接 |
-| `SSHTunnel` | asyncssh | 异步 SSH 隧道 |
-| `ConnectionPool` | 内存 | 连接池管理与复用 |
-| `LocalConfigDB` | SQLite | 连接配置、设置、片段持久化 |
+An L1 package, depended upon jointly by `mcp` (L2), `services` (L2), and `cli` (L3), while itself depending only on
+`errors` / `config` / `utils`:
 
-### 4.5 工具层 (open_navicat/utils/)
-
-| 模块 | 职责 |
+| Module | Responsibility |
 |------|------|
-| `sql_formatter.py` | SQL 美化、压缩、解析、分类 |
-| `sql_generator.py` | DDL/DML 代码生成 |
-| `safe_password.py` | 密码 AES-GCM 加密存储 |
-| `output_formatter.py` | CLI 输出格式化 (table/json/csv/markdown) |
-| `query_cache.py` | LRU 查询结果缓存 (TTL 60s, max 256) |
-| `cloud_discovery.py` | 云数据库发现服务 |
+| `tiers.py` | tier / risk vocabulary and `normalize_tier` / `clamp_tier` (fail closed) |
+| `policy.py` | Discovery, parsing, matching, and templating of `.opennavicat/policy.json` |
+| `approvals.py` | SQLite approval queue: pending → approved → consumed, bound to connection + SQL fingerprint + TTL |
+| `audit.py` | SQLite hash-chain audit: `record` / `list_events` / `verify` / `export` |
+| `store.py` | Thread-safe SQLite wrapper (MCP tools execute in a dedicated thread) |
+| `context.py` | Process-level singleton; `configure` / `reset` allow tests and embedders to swap it out |
 
-## 5. 技术栈
+### 4.4 Data Access Layer (open_navicat/dal/)
 
-| 维度 | 技术 | 版本 |
+| Module | Technology | Responsibility |
 |------|------|------|
-| 语言 | Python | 3.10+ |
-| CLI 框架 | Typer | 0.12+ |
-| 终端渲染 | Rich | 13.7+ |
-| GUI 框架 | PySide6 (Qt) | 6.5+ |
-| MySQL 驱动 | aiomysql + pymysql | 0.2+ / 1.1+ |
-| PostgreSQL 驱动 | asyncpg | 0.30+ (可选) |
-| MongoDB 驱动 | motor | 3.6+ (可选) |
-| Redis 驱动 | redis.asyncio | 5.0+ (可选) |
-| SSH 隧道 | asyncssh | 2.17+ |
-| SQL 解析 | sqlparse | 0.6+ |
-| 加密 | cryptography (Fernet) | 42+ |
-| 定时调度 | APScheduler | 3.10+ |
-| LLM 后端 | openai + httpx | 1.12+ / 0.27+ |
-| HTTP 客户端 | httpx | 0.27+ |
-| 打包 | PyInstaller | — |
-| 测试 | pytest + pytest-asyncio | 8.0+ / 0.24+ |
-| 集成测试 | testcontainers | 4.9+ |
+| `MySQLConnector` | aiomysql | MySQL/MariaDB async connection, queries, metadata |
+| `PostgreSQLConnector` | asyncpg | PostgreSQL async connection, queries, metadata |
+| `MongoConnector` | motor | MongoDB async connection, schema inferred from documents |
+| `RedisConnector` | redis.asyncio | Redis async connection, key browsing + basic commands |
+| `DuckDBConnector` | duckdb | Embedded analytical database, local files |
+| `SQLiteConnector` | aiosqlite | SQLite async connection |
+| `SSHTunnel` | asyncssh | Async SSH tunnel |
+| `ConnectionPool` | In-memory | Connection pool management and reuse |
+| `LocalConfigDB` | SQLite | Connection configuration, settings, snippet persistence |
 
-## 6. 设计模式
+### 4.5 Utilities Layer (open_navicat/utils/)
 
-| 模式 | 使用场景 | 实现 |
+| Module | Responsibility |
+|------|------|
+| `sql_formatter.py` | SQL beautification, minification, parsing, classification |
+| `sql_generator.py` | DDL/DML code generation |
+| `safe_password.py` | Password Fernet-encrypted storage (password columns marked with `enc:v1:`) |
+| `output_formatter.py` | CLI output formatting (table/json/csv/markdown) |
+| `query_cache.py` | LRU query result cache (TTL 60s, max 256) |
+| `cloud_discovery.py` | Cloud database discovery service |
+
+## 5. Technology Stack
+
+| Dimension | Technology | Version |
+|------|------|------|
+| Language | Python | 3.10+ |
+| CLI framework | Typer | 0.12+ |
+| Terminal rendering | Rich | 13.7+ |
+| GUI framework | PySide6 (Qt) | 6.5+ |
+| MySQL driver | aiomysql + pymysql | 0.2+ / 1.1+ |
+| PostgreSQL driver | asyncpg | 0.30+ (optional) |
+| MongoDB driver | motor | 3.6+ (optional) |
+| Redis driver | redis.asyncio | 5.0+ (optional) |
+| SSH tunnel | asyncssh | 2.17+ |
+| SQL parsing | sqlparse | 0.6+ |
+| Encryption | cryptography (Fernet) | 42+ |
+| Job scheduling | APScheduler | 3.10+ |
+| LLM backend | openai + httpx | 1.12+ / 0.27+ |
+| HTTP client | httpx | 0.27+ |
+| Packaging | PyInstaller | — |
+| Testing | pytest + pytest-asyncio | 8.0+ / 0.24+ |
+| Integration testing | testcontainers | 4.9+ |
+
+## 6. Design Patterns
+
+| Pattern | Use Case | Implementation |
 |------|----------|------|
-| **单例** | 全局服务对象 | `connection_pool`, `connection_manager`, `ai_service` 等模块级实例 |
-| **抽象工厂** | 数据库连接器 | `BaseConnector` → `MySQLConnector` / `PostgreSQLConnector` / `MongoConnector` / `RedisConnector` |
-| **策略** | AI 提供商切换 | `AIService._call_llm()` 按 `provider` 路由到不同后端 |
-| **外观** | 服务层封装 | `ConnectionManager` 包装 `ConnectionPool` + `LocalConfigDB` |
-| **适配器** | 输出格式 | `format_output()` 适配 table/json/csv/markdown |
-| **命令** | CLI 命令 | Typer 每个子命令独立封装 |
-| **模板方法** | 连接器抽象 | `BaseConnector` 定义 `connect()/execute()/get_metadata()` 接口 |
+| **Singleton** | Global service objects | `connection_pool`, `connection_manager`, `ai_service` and other module-level instances |
+| **Abstract Factory** | Database connectors | `BaseConnector` → `MySQLConnector` / `PostgreSQLConnector` / `MongoConnector` / `RedisConnector` |
+| **Strategy** | AI provider switching | `AIService._call_llm()` routes to different backends according to `provider` |
+| **Facade** | Service-layer encapsulation | `ConnectionManager` wraps `ConnectionPool` + `LocalConfigDB` |
+| **Adapter** | Output formats | `format_output()` adapts table/json/csv/markdown |
+| **Command** | CLI commands | Each Typer subcommand is independently encapsulated |
+| **Template Method** | Connector abstraction | `BaseConnector` defines the `connect()/execute()/get_metadata()` interface |
 
-## 7. 扩展性设计
+## 7. Extensibility Design
 
 ```
-数据库扩展: open_navicat/dal/base_connector.py ← SQLiteConnector, MariaDBConnector, MongoConnector, RedisConnector
-AI 提供商扩展: open_navicat/services/ai_service.py ← _call_openai(), _call_ollama(), _call_custom()
-输出格式扩展: open_navicat/utils/output_formatter.py ← _print_html(), _print_yaml()
-存储后端扩展: open_navicat/dal/local_config.py ← RedisConfigDB, FileConfigDB
-备份后端扩展: open_navicat/services/backup_service.py ← xtrabackup, pg_basebackup
-同步引擎扩展: open_navicat/services/sync_engine.py ← MariaDB 特定语法
+Database engines:  open_navicat/dal/base_connector.py ← SQLiteConnector, MariaDBConnector, MongoConnector, RedisConnector
+AI providers:      open_navicat/services/ai_service.py ← _call_openai(), _call_ollama(), _call_custom()
+Output formats:    open_navicat/utils/output_formatter.py ← _print_html(), _print_yaml()
+Storage backends:  open_navicat/dal/local_config.py ← RedisConfigDB, FileConfigDB
+Backup backends:   open_navicat/services/backup_service.py ← xtrabackup, pg_basebackup
+Sync engines:      open_navicat/services/sync_engine.py ← MariaDB-specific syntax
 ```

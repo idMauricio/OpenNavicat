@@ -16,7 +16,7 @@ def _make_streams_resilient() -> None:
     """
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(errors="replace")
+            stream.reconfigure(errors="replace")  # type: ignore[union-attr]
         except (AttributeError, ValueError):
             pass  # not a TextIOWrapper, or already closed
 
@@ -31,13 +31,9 @@ def _close_open_connections() -> None:
     *before* running atexit handlers, so a plain ``atexit`` hook never gets a
     chance to close them — this must run from a ``finally`` in ``main``.
     """
-    try:
-        from open_navicat.dal.connection_pool import connection_pool
+    from open_navicat.dal.connection_pool import close_open_connections
 
-        if connection_pool.active_connections:
-            connection_pool.close_all()
-    except Exception:  # noqa: BLE001 - teardown must never mask the real exit code
-        pass
+    close_open_connections()
 
 
 def main() -> None:
@@ -49,7 +45,9 @@ def main() -> None:
         try:
             from open_navicat.gui_main import main as gui_main
         except ImportError:
-            print("GUI mode requires PySide6. Use 'pip install open-navicat' or download the GUI package.")
+            print(
+                "GUI mode requires PySide6. Use 'pip install open-navicat' or download the GUI package."
+            )
             return
         try:
             gui_main()
@@ -59,12 +57,23 @@ def main() -> None:
 
     if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-v"):
         from open_navicat import __version__
+
         print(f"OpenNavicat v{__version__}")
         return
 
-    from open_navicat.cli.app import cli_main
+    from open_navicat.flags import lazy_cli_enabled
 
     try:
+        if lazy_cli_enabled():
+            # Import only the group being run (~0.05 s) instead of the whole
+            # CLI surface (~0.35 s).  Unknown names fall through to the full
+            # app so its error message and root options stay authoritative.
+            from open_navicat.cli.dispatch import run_group
+
+            if run_group(sys.argv[1:]):
+                return
+        from open_navicat.cli.app import cli_main
+
         cli_main()
     finally:
         # Typer raises SystemExit on its own; run cleanup while the main

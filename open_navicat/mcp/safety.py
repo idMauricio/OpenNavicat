@@ -28,46 +28,23 @@ from typing import Any
 import sqlparse
 
 from open_navicat.errors import PolicyDeniedError
+from open_navicat.security.tiers import (
+    RISK_HIGH,
+    RISK_ORDER,
+    RISK_READ,
+    RISK_WRITE,
+    TIER_CEILING,
+    TIER_FULL,
+    TIER_READ,
+    TIER_SAFE_WRITE,
+    TIERS,
+    clamp_tier,
+    normalize_tier,
+)
 
-# ---- tiers -----------------------------------------------------------------
-
-TIER_READ = "read"
-TIER_SAFE_WRITE = "safe-write"
-TIER_FULL = "full"
-
-#: Everything ``normalize_tier`` can return, in widening order.
-TIERS: tuple[str, ...] = (TIER_READ, TIER_SAFE_WRITE, TIER_FULL)
-
-#: Accepted spellings, including the ones humans type in config files.
-_TIER_ALIASES: dict[str, str] = {
-    "read": TIER_READ,
-    "readonly": TIER_READ,
-    "read-only": TIER_READ,
-    "safe": TIER_SAFE_WRITE,
-    "safe-write": TIER_SAFE_WRITE,
-    "safewrite": TIER_SAFE_WRITE,
-    "write": TIER_SAFE_WRITE,
-    "full": TIER_FULL,
-    "all": TIER_FULL,
-    "unrestricted": TIER_FULL,
-}
-
-
-# ---- risk levels -----------------------------------------------------------
-
-RISK_READ = "read"
-RISK_WRITE = "write"
-RISK_HIGH = "high-risk"
-
-#: Escalation order; the highest risk in a batch rates the whole batch.
-RISK_ORDER: dict[str, int] = {RISK_READ: 0, RISK_WRITE: 1, RISK_HIGH: 2}
-
-#: Ceiling per tier.  ``full`` is the only tier that can reach ``high-risk``.
-TIER_CEILING: dict[str, str] = {
-    TIER_READ: RISK_READ,
-    TIER_SAFE_WRITE: RISK_WRITE,
-    TIER_FULL: RISK_HIGH,
-}
+# Tier and risk names live in ``open_navicat.security.tiers`` because policy
+# files are validated there; they are re-exported here so every existing
+# ``safety.TIER_*`` caller keeps working.
 
 # ---- verb tables -----------------------------------------------------------
 
@@ -216,8 +193,21 @@ _ESCAPE_HATCH = re.compile(
 
 _OUTFILE = re.compile(r"\binto\s+(outfile|dumpfile)\b", re.IGNORECASE)
 _GLOBAL_MUTATION = re.compile(r"\b(set\s+global|alter\s+system)\b", re.IGNORECASE)
+#: MySQL executes the body of ``/*! ... */`` comments, so a "comment" can be a
+#: second statement the classifier would otherwise strip.
+_EXECUTABLE_COMMENT = re.compile(r"/\*!")
+#: A locking read is syntactically a SELECT but blocks other sessions.
+_LOCKING_READ = re.compile(
+    r"\bfor\s+(?:no\s+key\s+update|key\s+share|update|share)\b" r"|\block\s+in\s+share\s+mode\b",
+    re.IGNORECASE,
+)
 _WHERE = re.compile(r"\bwhere\b", re.IGNORECASE)
 _DML_IN_CTE = re.compile(r"\b(insert|update|delete|merge)\b", re.IGNORECASE)
+#: A statement that really starts a write, so a column merely *named* ``update``
+#: is not mistaken for one.
+_CTE_DML = re.compile(
+    r"\b(delete\s+from|insert\s+into|merge\s+into|update\s+[`\"\[\w])", re.IGNORECASE
+)
 _EXECUTABLE_DDL = re.compile(
     r"create\s+(?:or\s+replace\s+)?(?:function|procedure|trigger|rule|event)\b", re.IGNORECASE
 )
@@ -291,40 +281,6 @@ class Analysis:
         }
 
 
-def normalize_tier(value: str | None, default: str = TIER_READ) -> str:
-    """Return the canonical tier name for ``value``.
-
-    Empty/None falls back to ``default``; an unknown spelling raises
-    :class:`PolicyDeniedError` rather than silently degrading to ``full`` —
-    a typo in a config file must not widen access.
-    """
-    if value is None or not str(value).strip():
-        return default
-    key = re.sub(r"[\s_]+", "-", str(value).strip().lower())
-    tier = _TIER_ALIASES.get(key)
-    if tier is None:
-        raise PolicyDeniedError(
-            f"unknown access tier {value!r}; expected one of "
-            + ", ".join(f"'{t}'" for t in (TIER_READ, TIER_SAFE_WRITE, TIER_FULL)),
-            recoverable=True,
-        )
-    return tier
-
-
-def clamp_tier(requested: str | None, ceiling: str | None) -> str:
-    """The narrower of two tiers.
-
-    Used for the operator's own limit, which is a ceiling rather than a default:
-    a client may ask for a wider tier, but asking is not the same as being
-    allowed.  An empty ceiling means no limit was configured.
-    """
-    want = normalize_tier(requested)
-    if ceiling is None or not str(ceiling).strip():
-        return want
-    limit = normalize_tier(ceiling)
-    return want if TIERS.index(want) <= TIERS.index(limit) else limit
-
-
 def _strip_comments(sql: str) -> str:
     """Remove ``--`` / ``#`` / ``/* */`` comments so they cannot hide keywords.
 
@@ -367,6 +323,33 @@ def _table_of(body: str) -> str:
 
 def _worst(risks: list[str]) -> str:
     return max(risks, key=lambda risk: RISK_ORDER[risk]) if risks else RISK_READ
+
+
+def _cte_dml_statements(probe: str) -> list[tuple[str, bool]]:
+    """Every data-modifying statement hidden behind a ``WITH`` prefix.
+
+    ``WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d`` deletes every
+    row while the leading verb reads as ``WITH``.  Each write is therefore rated
+    on its own text, bounded by the parenthesis group it sits in, so an
+    unqualified ``DELETE`` inside a CTE is high-risk exactly like a bare one.
+    """
+    found: list[tuple[str, bool]] = []
+    for match in _CTE_DML.finditer(probe):
+        verb = match.group(1).split()[0].upper()
+        depth = probe.count("(", 0, match.start()) - probe.count(")", 0, match.start())
+        end = len(probe)
+        for index in range(match.end(), len(probe)):
+            char = probe[index]
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth < 0:
+                    end = index
+                    break
+        segment = probe[match.end() : end]
+        found.append((verb, bool(_WHERE.search(segment))))
+    return found
 
 
 def classify_statement(sql: str) -> Statement:
@@ -415,6 +398,14 @@ def classify_statement(sql: str) -> Statement:
     if verb == "WITH" and _DML_IN_CTE.search(probe):
         risk = _escalate(risk, RISK_WRITE)
         reasons.append("common table expression ends in a data-modifying statement")
+        for dml_verb, dml_qualified in _cte_dml_statements(probe):
+            if dml_verb in ("UPDATE", "DELETE"):
+                qualified = dml_qualified if qualified is None else (qualified and dml_qualified)
+                if not dml_qualified:
+                    risk = _escalate(risk, RISK_HIGH)
+                    reasons.append(
+                        f"{dml_verb} inside a CTE without a WHERE clause touches every row"
+                    )
     if verb == "EXPLAIN" and _ANALYZE_WORD.search(probe):
         inner = _EXPLAIN_PREFIX.sub("", body, count=1)
         if inner and _leading_verb(inner) != "EXPLAIN":
@@ -434,6 +425,9 @@ def classify_statement(sql: str) -> Statement:
     if _GLOBAL_MUTATION.search(probe):
         risk = _escalate(risk, RISK_HIGH)
         reasons.append("statement changes server-wide configuration")
+    if _LOCKING_READ.search(probe):
+        risk = _escalate(risk, RISK_HIGH)
+        reasons.append("locking read blocks other sessions")
 
     return Statement(
         sql=body,
@@ -454,13 +448,27 @@ def analyze(sql: str) -> Analysis:
     """
     body = _strip_comments(sql)
     chunks = [c.strip() for c in sqlparse.split(body) if c and c.strip()]
+    executable_comment = bool(_EXECUTABLE_COMMENT.search(_mask_literals(sql)))
     if not chunks:
         stmt = classify_statement(sql)
-        return Analysis(risk=stmt.risk, statements=(stmt,), reasons=stmt.reasons)
+        stmt_reasons: tuple[str, ...] = (
+            (*stmt.reasons, "executable comment (/*! ... */) runs on MySQL")
+            if executable_comment
+            else stmt.reasons
+        )
+        risk = _escalate(stmt.risk, RISK_HIGH) if executable_comment else stmt.risk
+        return Analysis(risk=risk, statements=(stmt,), reasons=stmt_reasons)
 
     statements = tuple(classify_statement(chunk) for chunk in chunks)
     reasons = list(dict.fromkeys(r for s in statements for r in s.reasons))
     risk = _worst([s.risk for s in statements])
+    if executable_comment:
+        # sqlparse parses `/*! ... */` as a comment; MySQL executes its body.
+        risk = _escalate(risk, RISK_HIGH)
+        reasons.insert(
+            0,
+            "executable comment (/*! ... */) runs on MySQL but is invisible to sqlparse",
+        )
     if len(statements) > 1:
         reasons.insert(
             0,

@@ -26,13 +26,16 @@ OpenNavicat is a full-featured database management tool inspired by [Navicat Pre
 
 ### Highlights
 
-- **CLI-First** — Every operation has a CLI command. AI (LLM) can call CLI directly.
+- **CLI-First** — Every operation has a CLI command: 115 executable commands across 19 command groups, all listed in the [CLI reference](docs/CLI_REFERENCE.md). AI (LLM) can call CLI directly.
 - **AI-Native** — Natural language to SQL, query optimization, auto-fix broken SQL, intelligent data generation.
 - **Full GUI** — Navicat-like graphical interface with object browser, SQL editor, table designer, data viewer, BI dashboard, and more.
 - **Multi-Database** — MySQL/MariaDB + PostgreSQL + SQLite + DuckDB + SQL Server + ClickHouse + Oracle + MongoDB + Redis. New engines are one registry row plus one connector module.
 - **Streaming I/O** — batched import (CSV, TSV, JSON, JSONL, XLSX, Parquet) and export (CSV, TSV, JSON, Markdown, XLSX, SQL), so a large table never has to fit in memory.
+- **Guarded Batch Operations** — recipes become immutable, checksummed plans with preview, human approval for high-risk writes, before-image snapshots, row-level errors, and cancellation. See the [batch guide](docs/BATCH_OPERATIONS.md).
 - **Privacy-First** — Data masking for AI requests. Full offline mode with Ollama. Encrypted credential storage.
 - **Open Source** — MIT License. Free for personal and commercial use.
+
+Current release: **v0.14.0**.
 
 ### Comparison
 
@@ -137,39 +140,96 @@ opennavicat gui
 ```
 opennavicat
 ├── init             Interactive setup wizard
-├── conn             Connection management
-│   ├── list / add / edit / remove / test / open / close
-│   ├── export / import / group
+├── conn             Connection management (14)
+│   ├── list / add / edit / remove / test / open / close / engines
+│   ├── export / import / import-from
+│   └── group        list / rename / delete
 │
-├── query            SQL queries
+├── query            SQL queries (6)
 │   ├── run / file / explain / nl / history / stream
 │
-├── plugin           Plugin install, trust & lifecycle
+├── plugin           Plugin install, trust & lifecycle (12)
 │   ├── list / info / verify / inspect / install / uninstall
 │   ├── enable / disable / keygen / key-list / key-add / key-remove
 │
-├── schema           Schema management
-│   ├── databases / list / show / create / diff / sync / design
+├── schema           Schema management (8)
+│   ├── databases / list / show / create / diff / sync / design / snapshot
 │
-├── data             Data operations
+├── data             Data operations (6)
 │   ├── browse / export / import / generate / sync / compare
 │
-├── backup           Backup & restore
+├── backup           Backup & restore (9)
 │   ├── create / restore / list / delete / history / schedule
 │   ├── jobs / job-remove / job-toggle
 │
-├── ai               AI assistant (alias: ask)
+├── ai               AI assistant (15; top-level alias: ask)
 │   ├── ask / optimize / explain / fix / chat / tables
-│   ├── agent / config / test / chat-history
+│   ├── agent / config / test / chat-history / schema / build
+│   ├── data-quality / anomaly / review
 │
 ├── snippet          Reusable SQL snippets (list / add / remove / show)
 ├── cloud            Cloud database discovery (discover)
 ├── sql              Dialect translation & optimization (translate / optimize)
 ├── template         Community templates (list / generate)
-├── mcp              Serve these databases to an AI client (serve)
+├── mcp              Serve these databases to an AI client (6)
+│   ├── serve
+│   └── approvals    list / show / approve / deny / watch
+├── policy           Access policy shared by CLI, GUI and MCP (4)
+│   ├── show / explain / validate / init
 │
-└── gui              Launch GUI (optional)
+├── audit            Audit trail (list / show / verify / export)
+│
+├── migrate          Reviewable changes committed with the schema (6)
+│   ├── plan / list / show / review / apply / rollback
+│
+├── workspace        The .opennavicat directory a repository commits (2)
+│   ├── init / status
+│
+└── gui              Launch GUI (entry-point dispatch; not a Click subcommand)
 ```
+
+### AI Agent Safety
+
+MCP writes are never approved by the model that wrote them:
+
+```bash
+opennavicat policy init                     # commit .opennavicat/policy.json with your schema
+opennavicat mcp serve --access safe-write   # the agent can now ask
+opennavicat mcp approvals watch             # you read each statement and decide
+opennavicat audit verify                    # prove afterwards what actually ran
+```
+
+- **Read-only by default.** A session starts at `read`; `dry_run` is always free.
+- **Human approval.** A write returns `ONV-SEC-003` with a pending request id. A
+  person approves it in their own terminal; the approval is bound to the
+  connection, the SQL's SHA-256 fingerprint, and an expiry, and is single-use.
+  The same queue is in the GUI under *Tools → Security & Governance*.
+- **Policy as code.** `maxTier`, read-only databases, denied tables, row limits
+  and masking live in one JSON file shared by CLI, GUI and MCP.
+- **Tamper-evident audit.** Every call — including refusals — lands in a
+  hash-chained SQLite log with actor, decision, approver, row counts and timing.
+
+### Reviewable Migrations
+
+A change is a file you can read in a pull request, not a statement an agent ran:
+
+```bash
+opennavicat workspace init                      # one .opennavicat/ to commit
+opennavicat policy validate                     # CI: fail the build on a bad policy
+opennavicat migrate plan --file widen_email.sql --down-file widen_email.down.sql --name widen-email
+opennavicat migrate review 20261215-101500-widen-email   # what a human is approving
+opennavicat migrate apply  20261215-101500-widen-email --dry-run
+opennavicat migrate apply  20261215-101500-widen-email
+opennavicat migrate rollback 20261215-101500-widen-email
+```
+
+`plan` writes `.opennavicat/migrations/<id>.sql` next to a JSON sidecar holding
+the checksum and the per-statement risk classification. `apply` recomputes the
+checksum first, so editing an approved file refuses to run, and it obeys the
+same policy as MCP. Statements run in order and stop at the first failure —
+atomicity is not promised, because DDL on MySQL and Oracle commits implicitly,
+which is exactly why the rollback script is written up front.
+
 
 ### Tech Stack
 
@@ -189,7 +249,8 @@ opennavicat
 
 | Document | For | Description |
 |----------|-----|-------------|
-| [CLI Reference](docs/CLI_REFERENCE.md) | All users | Complete CLI command reference |
+| [CLI Reference](docs/CLI_REFERENCE.md) | All users | Complete generated CLI command reference (115 commands) |
+| [Guarded Batch Operations](docs/BATCH_OPERATIONS.md) | All users | Reviewed imports, bulk updates, approvals, snapshots, CLI/MCP control |
 | [AI Module](docs/AI_MODULE.md) | Developers | AI architecture, prompts, provider config |
 | [Architecture](docs/architecture.md) | Developers | System architecture, module design |
 | [Security](docs/SECURITY.md) | Ops/Security | Encryption, transport security |
@@ -215,14 +276,17 @@ We welcome contributions! Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 OpenNavicat 是一款功能齐全的数据库管理工具，灵感来源于 [Navicat Premium](https://www.navicat.com/)。它提供 **CLI 优先** 的操作方式和可选的 **图形界面**（PySide6/Qt），内置 **AI 能力**，支持自然语言查询、SQL 优化和结构设计。
 
+当前版本：**v0.14.0**。
+
 ### 核心特性
 
-- **CLI 优先** — 每个操作都有对应的 CLI 命令，AI (LLM) 可直接调用。
+- **CLI 优先** — 每个操作都有对应的 CLI 命令：19 个命令组、115 条可执行命令（完整列表见 [CLI 参考手册](docs/zh/CLI_REFERENCE.md)），AI (LLM) 可直接调用。
 - **AI 原生** — 自然语言转 SQL、查询优化、自动修复错误 SQL、智能数据生成。
 - **完整 GUI** — 类 Navicat 图形界面，包含对象浏览器、SQL 编辑器、表设计器、数据查看器、BI 看板等。
 - **多数据库** — MySQL/MariaDB + PostgreSQL + SQLite + DuckDB + SQL Server + ClickHouse + Oracle + MongoDB + Redis。
   新增引擎只需在注册表加一行 + 写一个 connector 模块。
 - **流式导入导出** — 导入支持 CSV、TSV、JSON、JSONL、XLSX、Parquet，导出支持 CSV、TSV、JSON、Markdown、XLSX、SQL，均分批读写，大表不必一次性读进内存。
+- **受保护的批量操作** — 配方先生成不可变、带校验和的计划，支持预览、高风险写入人工审批、操作前快照、行级错误与取消。详见[批量操作指南](docs/zh/BATCH_OPERATIONS.md)。
 - **隐私优先** — AI 请求自动脱敏，支持 Ollama 全离线模式，凭据加密存储。
 - **开源免费** — MIT 许可证，个人和商业用途均可免费使用。
 
@@ -325,17 +389,58 @@ opennavicat gui
 | `schema design` | AI 设计表结构 | `schema design "博客系统: 用户、文章、评论" --deploy` |
 | `data generate` | 智能生成测试数据 | `data generate mydb.users --count 1000` |
 
+### AI Agent 安全
+
+MCP 的写操作不由写它的模型自己批准：
+
+```bash
+opennavicat policy init                     # 生成 .opennavicat/policy.json，随 schema 一起提交
+opennavicat mcp serve --access safe-write   # 允许 Agent 发起请求
+opennavicat mcp approvals watch             # 人在这里逐条读 SQL 并决定
+opennavicat audit verify                    # 事后证明到底执行了什么
+```
+
+- **默认只读**：会话从 `read` 开始，`dry_run` 永远免费。
+- **人工审批**：写操作返回 `ONV-SEC-003` 和一个待审批 id。人用自己的终端批准；
+  审批绑定连接、SQL 的 SHA-256 指纹和有效期，且只能使用一次。
+- **策略即代码**：`maxTier`、只读库、禁访表、行数上限、脱敏开关写在同一个 JSON，
+  CLI / GUI / MCP 共用，未知字段直接报错而不是放行。
+- **可验证审计**：每次调用（包括被拒绝的）都写入哈希链 SQLite，记录发起者、
+  策略判决、实际执行、批准人、行数与耗时；`audit verify` 能定位被改动的历史行。
+
+### 可审阅的数据库变更
+
+变更是一个能在 PR 里读的文件，而不是 Agent 已经执行过的语句：
+
+```bash
+opennavicat workspace init
+opennavicat migrate plan     --file widen_email.sql --name widen-email \
+                             --down-file widen_email.down.sql
+opennavicat migrate review   20261215-101500-widen-email   # 人在这里确认要跑什么
+opennavicat migrate apply    20261215-101500-widen-email --dry-run
+opennavicat migrate apply    20261215-101500-widen-email
+opennavicat migrate rollback 20261215-101500-widen-email
+```
+
+`plan` 在 `.opennavicat/migrations/` 写下 `<id>.sql` 和记录校验和、逐条风险的
+JSON；`apply` 先重算校验和，文件在 review 之后被改过就拒绝执行，并且和 MCP
+共用同一份访问策略。语句按顺序执行，遇到第一个失败即停止——**不承诺原子性**，
+因为 MySQL / Oracle 的部分 DDL 会隐式提交，这正是回滚脚本要在计划阶段就写好的原因。
+
 ### 文档
 
 | 文档 | 适合 | 内容 |
 |------|------|------|
-| [CLI 参考手册](docs/CLI_REFERENCE.md) | 所有用户 | 全部 CLI 命令参考 |
-| [AI 模块设计](docs/AI_MODULE.md) | 开发者 | AI 架构、Prompt、提供商配置 |
-| [架构设计](docs/architecture.md) | 开发者 | 系统架构 |
-| [安全设计](docs/SECURITY.md) | 运维/安全 | 加密、传输安全 |
-| [隐私保护](docs/PRIVACY.md) | 所有用户 | AI 数据范围、脱敏、Ollama 离线方案 |
-| [开发指南](docs/DEVELOPMENT.md) | 贡献者 | 环境搭建、代码规范、测试 |
-| [部署指南](docs/DEPLOYMENT.md) | 运维 | 安装、打包、CI/CD、Docker |
+| [CLI 参考手册](docs/zh/CLI_REFERENCE.md) | 所有用户 | 完整的 CLI 命令参考（115 条命令，自动生成） |
+| [受保护批量操作](docs/zh/BATCH_OPERATIONS.md) | 所有用户 | 可审核导入、批量更新、审批、快照与 CLI/MCP 控制 |
+| [AI 模块设计](docs/zh/AI_MODULE.md) | 开发者 | AI 架构、Prompt、提供商配置 |
+| [架构设计](docs/zh/architecture.md) | 开发者 | 系统架构 |
+| [安全设计](docs/zh/SECURITY.md) | 运维/安全 | 加密、传输安全 |
+| [隐私保护](docs/zh/PRIVACY.md) | 所有用户 | AI 数据范围、脱敏、Ollama 离线方案 |
+| [教程](docs/zh/tutorials/README.md) | 所有用户 | 端到端实战示例 |
+| [开发指南](docs/zh/DEVELOPMENT.md) | 贡献者 | 环境搭建、代码规范、测试 |
+| [数据流设计](docs/zh/DATA_FLOW.md) | 开发者 | 数据流图 |
+| [部署指南](docs/zh/DEPLOYMENT.md) | 运维 | 安装、打包、CI/CD、Docker |
 
 ### 技术栈
 

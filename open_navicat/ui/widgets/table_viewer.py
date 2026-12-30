@@ -34,9 +34,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-pool_loop = _pool_loop_getter()
 from open_navicat.dal.connection_pool import connection_pool
 from open_navicat.formats import (
     PANEL_KEY,
@@ -53,6 +50,7 @@ from open_navicat.sql.quoting import (
     quote_literal,
     quote_qualified,
 )
+from open_navicat.ui.async_runner import run_sync
 from open_navicat.ui.widgets.grid_editor import (
     MAX_PINNED_COLUMNS,
     ChangeKind,
@@ -309,9 +307,7 @@ class FilterPanel(QWidget):
 
         engine = self._engine()
         try:
-            info = pool_loop.run_until_complete(
-                connector.get_table_info(self._database, self._table)
-            )
+            info = run_sync(connector.get_table_info(self._database, self._table))
         except Exception as exc:
             self._status_msg.setText(t("table_viewer.add_row_failed", error=exc))
             return
@@ -329,7 +325,7 @@ class FilterPanel(QWidget):
         sql = f"INSERT INTO {self._table_ref()} ({col_list}) VALUES ({literals})"
 
         try:
-            result = pool_loop.run_until_complete(connector.execute(sql))
+            result = run_sync(connector.execute(sql))
             if result.insert_id:
                 self._status_msg.setText(t("table_viewer.inserted_row", id=result.insert_id))
             self._current_page = 0
@@ -722,10 +718,9 @@ class TableViewerWidget(QWidget):
 
     def _on_header_clicked(self, col: int) -> None:
         """Toggle sort by column."""
-        header = self._table_widget.horizontalHeaderItem(col)
-        if not header:
+        col_name = self._column_name_at(col)
+        if not col_name:
             return
-        col_name = header.text()
         if self._order_by == col_name:
             self._order_dir = "DESC" if self._order_dir == "ASC" else "ASC"
         else:
@@ -746,6 +741,19 @@ class TableViewerWidget(QWidget):
         """Quote an identifier for the current engine."""
         return quote_identifier(name, self._engine())
 
+    def _column_name_at(self, col: int) -> str:
+        """The clean column name behind a logical column index.
+
+        Header items carry a display-only type icon (``"Abc name"``, ``"# id"``),
+        so reading ``horizontalHeaderItem(col).text()`` as an identifier produces
+        invalid SQL.  ``_loaded_column_names`` is the authoritative list; the
+        header text is only a fallback for columns rendered outside ``_render``.
+        """
+        if 0 <= col < len(self._loaded_column_names):
+            return self._loaded_column_names[col]
+        header = self._table_widget.horizontalHeaderItem(col)
+        return header.text() if header else ""
+
     def _table_ref(self) -> str:
         """The `db`.`table` reference for the current engine."""
         return quote_qualified(self._table, self._engine(), self._database or None)
@@ -761,9 +769,7 @@ class TableViewerWidget(QWidget):
         if connector is None or not self._table:
             return
         try:
-            info = pool_loop.run_until_complete(
-                connector.get_table_info(self._database, self._table)
-            )
+            info = run_sync(connector.get_table_info(self._database, self._table))
         except Exception as exc:  # noqa: BLE001 - metadata is best effort
             _log.debug("could not read primary key for %s.%s: %s", self._database, self._table, exc)
             return
@@ -830,7 +836,7 @@ class TableViewerWidget(QWidget):
         try:
             table_ref = self._table_ref()
             count_sql = f"SELECT COUNT(*) FROM {table_ref} {where_clause}"
-            count_result = pool_loop.run_until_complete(connector.execute(count_sql))
+            count_result = run_sync(connector.execute(count_sql))
             self._total_rows = count_result.rows[0][0] if count_result.rows else 0
 
             # Fetch page
@@ -842,7 +848,7 @@ class TableViewerWidget(QWidget):
             )
             paging = limit_clause(self._page_size, offset, engine)
             page_sql = f"SELECT * FROM {table_ref} {where_clause} {order} {paging}".strip()
-            result = pool_loop.run_until_complete(connector.execute(page_sql))
+            result = run_sync(connector.execute(page_sql))
 
             self._render(result)
             self._update_pagination()
@@ -869,7 +875,9 @@ class TableViewerWidget(QWidget):
             col_types = self._fetch_column_types()
 
             self._table_widget.setColumnCount(len(cols))
-            # Add type icons to headers
+            # Add type icons to headers.  The icon is display-only: anything that
+            # needs an identifier must go through ``_column_name_at`` rather than
+            # reading the header item's text.
             headers = []
             for c in cols:
                 dtype = col_types.get(c, "")
@@ -935,9 +943,9 @@ class TableViewerWidget(QWidget):
                     elif op == "CONTAINS":
                         match = val in cell_val
                     if match:
-                        item = self._table_widget.item(row_idx, col_idx)
-                        if item:
-                            item.setBackground(color)
+                        cell_item = self._table_widget.item(row_idx, col_idx)
+                        if cell_item:
+                            cell_item.setBackground(color)
 
             self._table_widget.horizontalHeader().resizeSections()
         else:
@@ -972,15 +980,10 @@ class TableViewerWidget(QWidget):
         if not connector:
             return {}
         try:
-            info = pool_loop.run_until_complete(
-                connector.get_table_info(self._database, self._table)
-            )
+            info = run_sync(connector.get_table_info(self._database, self._table))
         except Exception:  # noqa: BLE001 - type icons are cosmetic
             return {}
-        return {
-            column.name: (column.data_type or "").lower()
-            for column in (info.columns or [])
-        }
+        return {column.name: (column.data_type or "").lower() for column in (info.columns or [])}
 
     def _type_icon(self, dtype: str) -> str:
         """Return a short type icon for a column data type."""
@@ -1014,22 +1017,22 @@ class TableViewerWidget(QWidget):
                 )
                 from open_navicat.ui.dialogs.blob_viewer import BlobViewerDialog
 
-                dlg = BlobViewerDialog(blob_data, col_name, self.window())
-                dlg.exec()
+                blob_dlg = BlobViewerDialog(blob_data, col_name, self.window())
+                blob_dlg.exec()
                 return
         col_name = self._loaded_column_names[col] if col < len(self._loaded_column_names) else ""
         if col_name.endswith("_id"):
-            dlg = QDialog(self.window())
-            dlg.setWindowTitle(t("table_viewer.fk_selector", column=col_name))
-            dlg.resize(300, 400)
-            vl = QVBoxLayout(dlg)
-            lst = QListWidget(dlg)
+            fk_dlg = QDialog(self.window())
+            fk_dlg.setWindowTitle(t("table_viewer.fk_selector", column=col_name))
+            fk_dlg.resize(300, 400)
+            vl = QVBoxLayout(fk_dlg)
+            lst = QListWidget(fk_dlg)
             lst.addItem("FK picker would load from referenced table")
             vl.addWidget(lst)
-            btn = QPushButton(t("common.close"), dlg)
-            btn.clicked.connect(dlg.accept)
+            btn = QPushButton(t("common.close"), fk_dlg)
+            btn.clicked.connect(fk_dlg.accept)
             vl.addWidget(btn)
-            dlg.exec()
+            fk_dlg.exec()
             return
         # Open cell editor for long text / JSON
         cell_text = item.text() if item else ""
@@ -1072,6 +1075,7 @@ class TableViewerWidget(QWidget):
         self._form_prev.setEnabled(self._form_current_row > 0)
         self._form_next.setEnabled(self._form_current_row < len(rows) - 1)
 
+        widget: QWidget
         for col_idx, col_name in enumerate(cols):
             val = row[col_idx] if col_idx < len(row) else None
             if val is None:
@@ -1197,7 +1201,7 @@ class TableViewerWidget(QWidget):
             return
 
         new_value = item.text()
-        col_name = self._table_widget.horizontalHeaderItem(col).text()
+        col_name = self._column_name_at(col)
         if not col_name:
             return
 
@@ -1296,8 +1300,12 @@ class TableViewerWidget(QWidget):
 
         Read-only text: values are inlined and escaped so the user can see the
         effect.  Execution always goes through bound parameters, never this.
+
+        The preview must show exactly what :meth:`_commit_batch` will run, so it
+        merges the edit stack the same way; without that, edits to two columns of
+        one row previewed only the last one while the commit wrote both.
         """
-        previews = plan_changes(self._pending_changes(), self._engine())
+        previews = plan_changes(merge_cell_edits(self._pending_changes()), self._engine())
         if not previews:
             return ""
         return "\n\n".join(p.sql_with_values for p in previews)
@@ -1360,7 +1368,7 @@ class TableViewerWidget(QWidget):
         errors = 0
         for preview in previews:
             try:
-                pool_loop.run_until_complete(connector.execute(preview.sql, preview.params or None))
+                run_sync(connector.execute(preview.sql, preview.params or None))
                 applied += 1
             except Exception as exc:
                 errors += 1
@@ -1401,9 +1409,7 @@ class TableViewerWidget(QWidget):
 
         engine = self._engine()
         try:
-            info = pool_loop.run_until_complete(
-                connector.get_table_info(self._database, self._table)
-            )
+            info = run_sync(connector.get_table_info(self._database, self._table))
         except Exception as exc:  # noqa: BLE001 - surface the engine's own message
             self._status_msg.setText(t("table_viewer.add_row_failed", error=exc))
             return
@@ -1418,7 +1424,7 @@ class TableViewerWidget(QWidget):
         sql = f"INSERT INTO {self._table_ref()} ({col_list}) VALUES ({literals})"
 
         try:
-            result = pool_loop.run_until_complete(connector.execute(sql))
+            result = run_sync(connector.execute(sql))
             if result.insert_id:
                 self._status_msg.setText(t("table_viewer.inserted_row", id=result.insert_id))
             self._current_page = 0
@@ -1478,9 +1484,7 @@ class TableViewerWidget(QWidget):
         failures = 0
         for preview in previews:
             try:
-                result = pool_loop.run_until_complete(
-                    connector.execute(preview.sql, preview.params or None)
-                )
+                result = run_sync(connector.execute(preview.sql, preview.params or None))
                 deleted += result.affected_rows
             except Exception as exc:
                 failures += 1
@@ -1526,7 +1530,7 @@ class TableViewerWidget(QWidget):
         while True:
             paging = limit_clause(chunk_rows, offset, engine)
             sql = f"SELECT * FROM {table_ref} {clause} {order} {paging}".strip()
-            result = pool_loop.run_until_complete(connector.execute(sql))
+            result = run_sync(connector.execute(sql))
             if not result.success or not result.rows:
                 break
             yield result.columns, result.rows
@@ -1572,13 +1576,14 @@ class TableViewerWidget(QWidget):
             # The header comes from the first batch's column metadata; only an
             # empty result needs a separate probe.
             writer = _HeaderCapturingBatches(self._export_batches(connector))
-            first_batch = next(writer, None)
+            iterator = iter(writer)
+            first_batch = next(iterator, None)
             header = writer.header or self._export_columns(connector)
 
             def batches():
                 if first_batch is not None:
                     yield first_batch
-                yield from writer
+                yield from iterator
 
             written = export_rows(path, header, batches(), fmt, table=self._table)
             self._status_msg.setText(t("table_viewer.export_success", count=written, path=path))
@@ -1595,7 +1600,7 @@ class TableViewerWidget(QWidget):
         where = build_filter_clause(self._export_filters(), engine)
         clause = f"WHERE {where}" if where else ""
         sql = (f"SELECT * FROM {self._table_ref()} {clause} {limit_clause(1, 0, engine)}").strip()
-        result = pool_loop.run_until_complete(connector.execute(sql))
+        result = run_sync(connector.execute(sql))
         return [c.name for c in result.columns] if result.success else []
 
     def _export_excel(self, path: str, result) -> None:
@@ -1617,7 +1622,7 @@ class TableViewerWidget(QWidget):
             self,
             t("table_viewer.import"),
             "",
-            "CSV 文件 (*.csv);;Excel 文件 (*.xlsx);;所有文件 (*)",
+            f"{t('common.filter.csv')};;{t('common.filter.excel')};;{t('common.filter.all_files')}",
         )
         if not path:
             return
@@ -1655,9 +1660,7 @@ class TableViewerWidget(QWidget):
             total = 0
             for i in range(0, len(rows), batch_size):
                 batch = rows[i : i + batch_size]
-                inserted = pool_loop.run_until_complete(
-                    connector.batch_insert(self._database, self._table, batch)
-                )
+                inserted = run_sync(connector.batch_insert(self._database, self._table, batch))
                 total += inserted
 
             self._status_msg.setText(t("table_viewer.import_success", count=total))
@@ -1687,9 +1690,7 @@ class TableViewerWidget(QWidget):
             # PostgreSQL it returned nothing and the generator saw no columns.
             from open_navicat.models.table_schema import TableInfo
 
-            table_info = pool_loop.run_until_complete(
-                connector.get_table_info(self._database, self._table)
-            )
+            table_info = run_sync(connector.get_table_info(self._database, self._table))
             if not isinstance(table_info, TableInfo) or not table_info.columns:
                 self._status_msg.setText(
                     t("table_viewer.generate_error", error="no column metadata")
@@ -1706,9 +1707,7 @@ class TableViewerWidget(QWidget):
                 return
 
             # Insert
-            total = pool_loop.run_until_complete(
-                connector.batch_insert(self._database, self._table, generated)
-            )
+            total = run_sync(connector.batch_insert(self._database, self._table, generated))
             self._status_msg.setText(t("table_viewer.generate_insert_success", count=total))
             self._load_page()
         except Exception as e:
@@ -1729,9 +1728,7 @@ class TableViewerWidget(QWidget):
         if not connector:
             return
         try:
-            info = pool_loop.run_until_complete(
-                connector.get_table_info(self._database, self._table)
-            )
+            info = run_sync(connector.get_table_info(self._database, self._table))
             if info is None:
                 QMessageBox.information(
                     self, t("table_viewer.table_info"), t("table_viewer.table_info_unavailable")
@@ -1786,18 +1783,14 @@ class TableViewerWidget(QWidget):
             return
 
         # Get current column order
-        headers = [
-            self._table.horizontalHeaderItem(i).text() for i in range(self._table.columnCount())
-        ]
+        headers = [self._column_name_at(i) for i in range(self._table_widget.columnCount())]
 
-        # Get current sort
-        sort_col = self._table.horizontalHeader().sortIndicatorSection()
-        sort_order = (
-            "asc"
-            if self._table.horizontalHeader().sortIndicatorOrder() == Qt.SortOrder.AscendingOrder
-            else "desc"
+        # Get current sort.  Sorting is server-side (``_order_by`` / ``_order_dir``);
+        # the header indicator is a client-side artefact and would only describe
+        # the page that happened to be on screen.
+        sort = (
+            [{"column": self._order_by, "order": self._order_dir.lower()}] if self._order_by else []
         )
-        sort = [{"column": headers[sort_col], "order": sort_order}] if sort_col >= 0 else []
 
         # Get current filter
         filter_sql = (
@@ -1810,7 +1803,7 @@ class TableViewerWidget(QWidget):
             "name": name.strip(),
             "conn_id": self._connection_id,
             "database": self._database,
-            "table": self._table_name,
+            "table": self._table,
             "columns": headers,
             "sort": sort,
             "filter": filter_sql,
@@ -1827,7 +1820,7 @@ class TableViewerWidget(QWidget):
         """Load a saved view profile."""
         from open_navicat.dal.local_config import local_db
 
-        table_ref = f"{self._connection_id}/{self._database}/{self._table_name}"
+        table_ref = f"{self._connection_id}/{self._database}/{self._table}"
         profiles = local_db.list_profiles(table_ref)
 
         if not profiles:
@@ -1863,23 +1856,17 @@ class TableViewerWidget(QWidget):
         if profile.get("sort"):
             sort_info = profile["sort"][0]
             col_name = sort_info.get("column", "")
-            headers = [
-                self._table.horizontalHeaderItem(i).text() for i in range(self._table.columnCount())
-            ]
-            if col_name in headers:
-                col_idx = headers.index(col_name)
-                order = (
-                    Qt.SortOrder.AscendingOrder
-                    if sort_info.get("order") == "asc"
-                    else Qt.SortOrder.DescendingOrder
+            if col_name in self._loaded_column_names:
+                direction = (
+                    "DESC" if str(sort_info.get("order", "asc")).lower() == "desc" else "ASC"
                 )
-                self._table.sortByColumn(col_idx, order)
+                self._apply_sort(col_name, direction)
 
     def _commit_transaction(self) -> None:
         connector = connection_pool.get(self._connection_id)
         if connector:
             try:
-                pool_loop.run_until_complete(connector.execute("COMMIT"))
+                run_sync(connector.execute("COMMIT"))
                 self._status_msg.setText(t("table_viewer.committed"))
             except Exception as e:
                 self._status_msg.setText(t("table_viewer.commit_failed", error=e))
@@ -1888,7 +1875,7 @@ class TableViewerWidget(QWidget):
         connector = connection_pool.get(self._connection_id)
         if connector:
             try:
-                pool_loop.run_until_complete(connector.execute("ROLLBACK"))
+                run_sync(connector.execute("ROLLBACK"))
                 self._status_msg.setText(t("table_viewer.rolled_back"))
             except Exception as e:
                 self._status_msg.setText(t("table_viewer.rollback_failed", error=e))
@@ -1900,7 +1887,7 @@ class TableViewerWidget(QWidget):
         if not connector:
             return
         try:
-            pool_loop.run_until_complete(connector.execute("BEGIN"))
+            run_sync(connector.execute("BEGIN"))
             self._status_msg.setText(t("table_viewer.tx_started"))
         except Exception as e:
             self._status_msg.setText(t("table_viewer.tx_begin_failed", error=e))
@@ -1910,7 +1897,7 @@ class TableViewerWidget(QWidget):
         if not connector:
             return
         try:
-            pool_loop.run_until_complete(connector.execute("COMMIT"))
+            run_sync(connector.execute("COMMIT"))
             self._status_msg.setText(t("table_viewer.committed"))
         except Exception as e:
             self._status_msg.setText(t("table_viewer.commit_failed", error=e))
@@ -1920,7 +1907,7 @@ class TableViewerWidget(QWidget):
         if not connector:
             return
         try:
-            pool_loop.run_until_complete(connector.execute("ROLLBACK"))
+            run_sync(connector.execute("ROLLBACK"))
             self._status_msg.setText(t("table_viewer.rolled_back"))
         except Exception as e:
             self._status_msg.setText(t("table_viewer.rollback_failed", error=e))
@@ -1967,7 +1954,7 @@ class TableViewerWidget(QWidget):
         layout.addWidget(info)
 
         # Text editor
-        text_edit = QLineEdit(dlg) if len(current_val) < 200 else None
+        text_edit: QLineEdit | QTextEdit | None = QLineEdit(dlg) if len(current_val) < 200 else None
         if text_edit is None:
             from PySide6.QtWidgets import QTextEdit
 
@@ -2103,10 +2090,9 @@ class TableViewerWidget(QWidget):
 
         menu = QMenu(self)
         for i in range(self._table_widget.columnCount()):
-            h = self._table_widget.horizontalHeaderItem(i)
-            if not h:
+            col_name = self._column_name_at(i)
+            if not col_name:
                 continue
-            col_name = h.text()
             asc_act = menu.addAction(f"↑ {col_name} ASC")
             asc_act.triggered.connect(lambda checked, c=col_name: self._apply_sort(c, "ASC"))
             desc_act = menu.addAction(f"↓ {col_name} DESC")
@@ -2127,10 +2113,10 @@ class TableViewerWidget(QWidget):
         menu = QMenu(self)
         actions = []
         for i in range(self._table_widget.columnCount()):
-            h = self._table_widget.horizontalHeaderItem(i)
-            if not h:
+            col_name = self._column_name_at(i)
+            if not col_name:
                 continue
-            act = menu.addAction(h.text())
+            act = menu.addAction(col_name)
             act.setCheckable(True)
             act.setChecked(not self._table_widget.isColumnHidden(i))
             actions.append((i, act))
@@ -2163,7 +2149,7 @@ class TableViewerWidget(QWidget):
             tabs.addTab(overview, t("table_viewer.overview"))
 
             stats_sql = f"SELECT COUNT(*) as total FROM {db_table}"
-            pool_loop.run_until_complete(connector.execute(stats_sql))
+            run_sync(connector.execute(stats_sql))
 
             # Per-column types come from table metadata.  This used to query
             # information_schema with ``TABLE_SCHEMA = %s``, which is MySQL's
@@ -2172,9 +2158,7 @@ class TableViewerWidget(QWidget):
             # (and the numeric detectors below with them).
             col_types: dict[str, str] = {}
             try:
-                table_info = pool_loop.run_until_complete(
-                    connector.get_table_info(self._database, self._table)
-                )
+                table_info = run_sync(connector.get_table_info(self._database, self._table))
                 for column in table_info.columns or []:
                     col_types[column.name] = (column.data_type or "text").lower()
             except Exception as exc:  # noqa: BLE001 - analysis is best effort
@@ -2221,7 +2205,7 @@ class TableViewerWidget(QWidget):
                         f"SELECT COUNT(*), COUNT({quoted_col}), "
                         f"COUNT(DISTINCT {quoted_col}) FROM {db_table}"
                     )
-                    r = pool_loop.run_until_complete(connector.execute(q))
+                    r = run_sync(connector.execute(q))
                     if r.rows:
                         cnt, nonnull, distinct = r.rows[0]
                         null_cnt = (cnt or 0) - (nonnull or 0)
@@ -2239,7 +2223,7 @@ class TableViewerWidget(QWidget):
                                 f"SELECT MIN({quoted_col}), MAX({quoted_col}), "
                                 f"AVG({quoted_col}) FROM {db_table}"
                             )
-                            r2 = pool_loop.run_until_complete(connector.execute(q2))
+                            r2 = run_sync(connector.execute(q2))
                             if r2.rows and r2.rows[0][0] is not None:
                                 overview.setColumnCount(9)
                                 overview.setHorizontalHeaderLabels(
@@ -2285,7 +2269,7 @@ class TableViewerWidget(QWidget):
                         f"GROUP BY {quoted_col} ORDER BY cnt DESC "
                         f"{limit_clause(10, 0, engine)}"
                     ).strip()
-                    r = pool_loop.run_until_complete(connector.execute(q))
+                    r = run_sync(connector.execute(q))
                     if r.rows:
                         freq_parts.append(f"── {col_name} ──")
                         for row in r.rows:
@@ -2396,7 +2380,9 @@ class TableViewerWidget(QWidget):
         col = self._table_widget.horizontalHeader().logicalIndexAt(pos)
         if col < 0:
             return
-        col_name = self._table_widget.horizontalHeaderItem(col).text()
+        col_name = self._column_name_at(col)
+        if not col_name:
+            return
         engine = self._engine()
         menu = QMenu(self)
         menu.addAction(t("context.column_name", name=col_name)).setEnabled(False)
@@ -2500,10 +2486,7 @@ class TableViewerWidget(QWidget):
     def _apply_column_order(self) -> None:
         """Reorder the grid columns so pinned ones lead."""
         header = self._table_widget.horizontalHeader()
-        current = [
-            self._table_widget.horizontalHeaderItem(i).text()
-            for i in range(self._table_widget.columnCount())
-        ]
+        current = [self._column_name_at(i) for i in range(self._table_widget.columnCount())]
         if not current:
             return
         wanted = order_columns(current, self._pinned_columns)
@@ -2528,10 +2511,7 @@ class TableViewerWidget(QWidget):
             return "'" + v.replace("'", "\\'") + "'"
 
     def _selected_rows_data(self) -> list[dict[str, str]]:
-        headers = [
-            self._table_widget.horizontalHeaderItem(c).text()
-            for c in range(self._table_widget.columnCount())
-        ]
+        headers = [self._column_name_at(c) for c in range(self._table_widget.columnCount())]
         rows = set()
         data = []
         for item in self._table_widget.selectedItems():
@@ -2610,7 +2590,7 @@ class TableViewerWidget(QWidget):
 
     def _copy_all_csv(self) -> None:
         tw = self._table_widget
-        rows = [",".join(f'"{tw.horizontalHeaderItem(c).text()}"' for c in range(tw.columnCount()))]
+        rows = [",".join(f'"{self._column_name_at(c)}"' for c in range(tw.columnCount()))]
         for r in range(tw.rowCount()):
             vals = []
             for c in range(tw.columnCount()):

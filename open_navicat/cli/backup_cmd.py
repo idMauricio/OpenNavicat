@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import typer
 from rich.console import Console
 from rich.panel import Panel
 
+from open_navicat.errors import NavicatError
 from open_navicat.services.connection_manager import connection_manager
 from open_navicat.utils.output_formatter import format_output
 
@@ -58,12 +61,20 @@ def backup_database(
     console.print(f"[yellow]Backing up '{database}'...[/yellow]")
     try:
         record = backup_service.create_backup(info, database, output or None, compress)
-        console.print(f"[green]✓ Backup completed: {record.file_name} ({record.size_human})[/green]")
+        console.print(
+            f"[green]✓ Backup completed: {record.file_name} ({record.size_human})[/green]"
+        )
+    except NavicatError as e:
+        console.print(f"[red]{e.render()}[/red]")
+        raise typer.Exit(1)
     except FileNotFoundError as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(1)
     except RuntimeError as e:
         console.print(f"[red]{e}[/red]")
+        raise typer.Exit(1)
+    except subprocess.TimeoutExpired as e:
+        console.print(f"[red]Backup timed out: {e}[/red]")
         raise typer.Exit(1)
 
 
@@ -72,7 +83,9 @@ def restore_database(
     database: str = typer.Argument(..., help="Database name"),
     input_file: str = typer.Argument(..., help="Backup file to restore"),
     conn: str = typer.Option("", "--conn", "-c", help="Connection name"),
-    create_db: bool = typer.Option(True, "--create-db/--no-create-db", help="Create database if not exists"),
+    create_db: bool = typer.Option(
+        True, "--create-db/--no-create-db", help="Create database if not exists"
+    ),
 ) -> None:
     """Restore a database from a backup file."""
     from open_navicat.services.backup_service import backup_service
@@ -84,11 +97,17 @@ def restore_database(
     try:
         backup_service.restore_backup(info, database, input_file, create_db)
         console.print(f"[green]✓ Database '{database}' restored from {input_file}[/green]")
+    except NavicatError as e:
+        console.print(f"[red]{e.render()}[/red]")
+        raise typer.Exit(1)
     except FileNotFoundError as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(1)
     except RuntimeError as e:
         console.print(f"[red]{e}[/red]")
+        raise typer.Exit(1)
+    except subprocess.TimeoutExpired as e:
+        console.print(f"[red]Restore timed out: {e}[/red]")
         raise typer.Exit(1)
 
 
@@ -142,8 +161,12 @@ def schedule_backup(
     database: str = typer.Argument(..., help="Database name"),
     cron: str = typer.Option("0 2 * * *", "--cron", help="Cron expression (default: daily at 2am)"),
     conn: str = typer.Option("", "--conn", "-c", help="Connection name"),
-    output_dir: str = typer.Option("./backups", "--output-dir", "-o", help="Backup output directory"),
-    compress: bool = typer.Option(True, "--compress/--no-compress", "-z/-Z", help="Compress backup"),
+    output_dir: str = typer.Option(
+        "./backups", "--output-dir", "-o", help="Backup output directory"
+    ),
+    compress: bool = typer.Option(
+        True, "--compress/--no-compress", "-z/-Z", help="Compress backup"
+    ),
 ) -> None:
     """Schedule periodic backups using cron expression."""
     from open_navicat.services.automation_service import automation_service
@@ -173,14 +196,16 @@ def list_jobs() -> None:
     rows = []
     for j in jobs:
         cfg = j.get("config", {})
-        rows.append({
-            "id": j.get("id", ""),
-            "name": j.get("name", ""),
-            "database": cfg.get("database", ""),
-            "cron": j.get("cron_expr", ""),
-            "enabled": "✓" if j.get("enabled") else "✗",
-            "status": j.get("status", ""),
-        })
+        rows.append(
+            {
+                "id": j.get("id", ""),
+                "name": j.get("name", ""),
+                "database": cfg.get("database", ""),
+                "cron": j.get("cron_expr", ""),
+                "enabled": "✓" if j.get("enabled") else "✗",
+                "status": j.get("status", ""),
+            }
+        )
     format_output(rows, "table", title="Scheduled Jobs")
 
 

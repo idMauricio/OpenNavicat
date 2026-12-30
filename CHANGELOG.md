@@ -6,11 +6,392 @@ The format follows [Keep a Changelog](https://keepachangelog.com/) and this proj
 
 ---
 
-## [Unreleased]
+## [0.14.0] - 2026-12-30
 
 ### Added
 
+- **TLS verification modes.** MySQL and PostgreSQL connections now accept an
+  explicit `ssl_mode` (`require`, `verify-ca`, `verify-full`) in the model,
+  local SQLite schema (v3 migration), CLI (`--ssl`, `--ssl-mode`, `--ssl-ca`,
+  `--ssl-cert`, `--ssl-key`), connection import/export and the GUI connection
+  dialog. Profiles using `require` surface a security warning while
+  `verify-full` validates both the certificate chain and hostname.
+- **Server advisory checks.** New offline rules table for MySQL, PostgreSQL,
+  SQLite, Redis and ClickHouse; MCP exposes `check_server_advisories` and
+  `server_diagnostics` now reports version advisories. Backup and restore also
+  warn when the local `mysqldump`/`pg_dump`/`pg_restore`/`psql`/`mysql`
+  client version matches a known advisory.
+
+### Changed
+
+- Raised dependency lower bounds for security fixes: `pymysql` 1.2.4,
+  `sqlparse` 0.6.1, `asyncpg` 0.32.0, `duckdb` 1.5.4, and added `pymongo`
+  4.18.2 to the `mongodb` extra; `poetry.lock` regenerated.
+- Documentation, dependency matrix and version metadata updated to 0.14.0.
+
+## [0.13.0] - 2026-12-21
+
+### Added
+
+- **Guarded batch operations.** New `opennavicat batch` command group
+  (`templates`, `plan`, `show`, `preview`, `apply`, `status`, `cancel`) builds
+  immutable, checksummed plans for 9 built-in templates: data import/upsert,
+  user import with password hashing, parent/student relations, notice and
+  agenda add/remove, course-plan lesson sync, library book import, library
+  stock cancellation, and checklist payment reconciliation.
+- **Plan safety and audit.** Plans validate source SHA-256 digests, row limits,
+  tenant guards and workspace policy; high-risk writes require human approval
+  bound to the plan checksum. Updates/deletes can capture before-image
+  snapshots; execution records progress, row-level errors, cancellation and
+  audit entries.
+- **MCP and AI-agent surfaces.** MCP adds `batch_templates`, `batch_plan`,
+  `batch_preview`, `batch_apply`, `batch_status` and `batch_cancel`; the AI
+  agent gets the three planning/read-only tools and cannot execute writes.
+- **Batch documentation.** Added `docs/BATCH_OPERATIONS.md` and regenerated the
+  CLI reference.
+
+### Changed
+
+- CLI now exposes 19 command groups and 115 executable commands.
+- Documentation, dependency matrix and version metadata updated to 0.13.0.
+
+## [0.12.0] - 2026-12-21
+
+### Added
+
+- **Signed program updates for CLI and GUI.** `opennavicat update check|download|install|status|ignore|config`
+  reads a signed `latest.json` feed, verifies Ed25519 signatures and SHA-256
+  digests, downloads platform binaries with progress and cancellation, and
+  replaces frozen executables in place (with a backup and safe restart helper on
+  Windows). Source installs receive the matching upgrade instructions instead
+  of a binary overwrite.
+- **GUI update experience.** Help → Check for Updates opens the update dialog
+  with release notes, download progress, install and ignore-version actions;
+  startup performs a silent check at most once per 24 hours. Settings expose
+  automatic checks and downloads.
+- **Update configuration.** `general.auto_update`, `general.auto_download`,
+  `update.manifest_url` and `update.ignored_version`, plus the
+  `OPENNAVICAT_UPDATE_PUBLIC_KEY` override and documented `OPENNAVICAT_UPDATE_SIGNING_KEY`
+  release secret.
+- **Release feed automation.** The release workflow generates and signs
+  `latest.json` for all six platform assets and publishes it with the GitHub
+  Release; `scripts/build_update_manifest.py` supports local verification and
+  unsigned development builds.
+
+### Changed
+
+- CLI now exposes 18 command groups and 108 executable commands.
+- Documentation adds the update guide and regenerates the CLI reference and
+  module dependency matrix.
+
 ### Fixed
+
+- Update checks validate manifest URLs as HTTPS and reject malformed or
+  downgraded prerelease versions.
+
+## [0.11.0] - 2026-12-20
+
+### Added
+
+- **One tool contract for the MCP server and the AI agent.**
+  `open_navicat/mcp/contract.py` derives a JSON Schema from each tool function's
+  signature and docstring, so the protocol handshake, the OpenAI `tools` array
+  and the docs cannot describe the same tool differently; `contract_errors()`
+  fails the build when a tool is missing from one of them.
+
+- **Human approval for AI-initiated writes.** `execute_query` / `execute_command`
+  no longer take a `confirm` flag. A write that the tier allows returns
+  `ONV-SEC-003` with a pending request id instead of running; a person approves
+  it with `opennavicat mcp approvals approve`, and the call only executes when
+  repeated with that `approval_id`. An approval is bound to the connection, the
+  statement's SHA-256 fingerprint and an expiry, and is single-use.
+
+- **Policy as code, shared by CLI, GUI and MCP.** `.opennavicat/policy.json`
+  (discovered upward, or `$OPENNAVICAT_POLICY`) sets the default and maximum
+  tier, read-only databases, denied tables, which risks need approval, row and
+  timeout limits and result masking. Unknown keys, tiers or versions fail closed
+  with `ONV-SEC-002`. Manage it with `opennavicat policy show|explain|validate|init`
+  and validate it in CI.
+
+- **Tamper-evident audit trail.** Every tool call, including refusals, is written
+  to a hash-chained SQLite log with the actor, policy decision, approver, row
+  counts, duration and redacted error. Read it with
+  `opennavicat audit list|show|verify|export`; `verify` reports the first event
+  whose hash or predecessor link no longer matches.
+
+- **Tools for understanding a database before writing SQL**: `search_schema`,
+  `describe_relationships`, `explain_query` (read-only statements only, since
+  `EXPLAIN ANALYZE` really executes) and `server_diagnostics` (sessions, lock
+  waits, version — one failing section does not hide the others).
+
+- **Denied tables stay invisible.** `list_tables` and `describe_table` omit or
+  refuse tables the policy denies, so a denied name cannot leak through metadata.
+
+- **Reviewable migrations.** `opennavicat migrate plan` writes
+  `.opennavicat/migrations/<id>.sql` plus a JSON sidecar carrying the checksum and
+  a per-statement risk classification. `review` shows exactly what a person is
+  approving; `apply` recomputes the checksum and refuses to run a file that
+  changed since, refuses a second apply, obeys the same policy as MCP, stops at
+  the first failing statement and records what it managed to do. `rollback` runs
+  the `--down-file` written at plan time.
+
+- **Git-native workspace.** `opennavicat workspace init` scaffolds
+  `.opennavicat/` (policy template, `migrations/`, and a README explaining what
+  is committable), and `workspace status` reports the policy, migration count,
+  pending approvals and whether the audit chain is intact. The live approval
+  queue and audit trail stay in the user config directory, so they never become
+  part of a commit.
+
+- **Desktop security panel.** The GUI's *Tools → Security & Governance* panel
+  adds the human side of the contract as tabs: approve or deny pending requests
+  (with the statement, risk, reasons and expiry in front of you), read the
+  policy in force, verify and export the audit chain, and apply or roll back a
+  reviewed migration against the open connection.
+
+- **The AI agent runs SQL through the gate, not around it.** `execute_sql` is
+  executed by the same MCP tool layer an external client uses, so a statement
+  the agent writes is rated by the policy, needs a human approval when the risk
+  requires one, and lands in the audit trail. Reads run at the default tier; a
+  statement that needs confirmation escalates to `full` only after the caller
+  confirms, and a refusal comes back as data the model can react to.
+
+- **Journaled agent runs and chat history.** Agent runs, their tool calls,
+  results and answers are written to `ai_agent_runs` / `ai_agent_events`; a run
+  left `running` by a killed process is marked interrupted on the next start,
+  and chat history lives in the same database instead of the settings file.
+
+- **Provider-agnostic LLM transport.** `services/ai_llm.py` splits the
+  OpenAI-compatible SDK path, native Ollama `/api/chat` and an arbitrary
+  OpenAI-compatible URL into adapters that share error classification
+  (auth / rate limit / timeout / server), exponential backoff with
+  `Retry-After`, streaming and a cancellation token. DeepSeek falls back to its
+  own endpoint and `DEEPSEEK_API_KEY` when the settings still name OpenAI.
+
+- **Versioned local stores.** The approval queue, audit log, AI journal and
+  settings database now carry `PRAGMA user_version` and run migrations, so a
+  future schema change upgrades in place instead of failing on an old file; a
+  database written by a newer build is refused with a clear message.
+
+- **Atomic settings writes and corrupt-file recovery.** Settings are written to
+  a temporary file and renamed, the document is validated against a schema of
+  defaults, and an unreadable file is copied aside before defaults are restored
+  instead of being silently discarded.
+
+- **A versioned plugin API.** `plugin.json` declares `plugin_api_version`
+  (`"1.0"`); a plugin built for another major is refused at install time rather
+  than imported and left to fail inside a hook. Plugin imports, `on_load`, the
+  hooks and `on_ready` run on their own thread with a timeout, so a hung
+  third-party plugin is recorded in `load_errors` and skipped instead of
+  freezing start-up.
+
+- **A single GUI coroutine bridge.** `open_navicat/ui/async_runner.py` is now
+  the only place the GUI reaches the connection pool's loop (`run_sync`) or
+  moves work to a worker thread (`call_async` / `AsyncCall`, results delivered
+  by Qt signals). It replaces ~90 inline `_get_loop().run_until_complete(...)`
+  calls and the cross-thread `QTimer.singleShot` in the AI copilot.
+
+- **Feature flags in one place.** `open_navicat/flags.py` parses every
+  environment switch with one rule (unset → default, recognised word → on/off,
+  anything else → default plus a warning) and owns
+  `OPENNAVICAT_AI_DEBUG` and `OPENNAVICAT_LAZY_CLI`.
+
+- **Lazy CLI start-up.** `opennavicat <group> ...` now imports only the group it
+  runs: `--version` answers in 0.04 s and a group's help in ~0.25 s instead of
+  ~0.39 s. Unknown groups, root options and `gui` still go through the full
+  application, and `scripts/gen_docs.py` keeps reflecting `cli/app.py`.
+
+### Changed
+
+- `opennavicat mcp serve` reads the policy and clamps `--access` to its
+  `maxTier`; `session_status` reports the policy source, the effective ceiling
+  and the pending approval count so a client can see why it was capped.
+
+- Plugin hooks are only invoked when a plugin actually overrides them. A plugin
+  that declares nothing is no longer told it lacks `notification.send` for a
+  no-op default it never wanted, and a hook returning something other than a
+  mapping is reported by name instead of as an `AttributeError`.
+
+- `docs/CLI_REFERENCE.md` is generated from the Typer app and checked in CI and
+  pre-commit, next to the module dependency matrix. New static gates reject a
+  `t("literal")` key missing from either catalog, a manifest field the plugin
+  host does not implement, and a documented hook the manager never wires.
+
+### Fixed
+
+- **Locking reads and executable comments are no longer reads.**
+  `SELECT ... FOR UPDATE`, `FOR SHARE`, `FOR NO KEY UPDATE`, `FOR KEY SHARE` and
+  `LOCK IN SHARE MODE` are rated high-risk, because they block other sessions;
+  MySQL's `/*! ... */` comment, whose body the server executes but `sqlparse`
+  treats as a comment, now escalates the whole batch to high-risk.
+
+- **Result masking no longer treats booleans as integers.** `True` in a phone
+  column came back as `"xxxx"`; booleans pass through untouched while integer
+  identifiers keep their masked shape.
+
+- **`policy show --json` output validates again.** `source` is presentation
+  metadata, so `parse_policy()` ignores it instead of rejecting the document as
+  containing an unknown key.
+
+- **The MCP gate can see a live session's engine and database.** Connectors
+  expose `info`, so dialect-specific classification, the read-only database
+  list and the audit row's database name are no longer empty for a real
+  connection (only for a saved profile).
+
+## [0.10.2] - 2026-12-15
+
+### Fixed
+
+- **“Run all” in the SQL editor now requires confirmation for dangerous
+  statements.** The whole script is checked before any statement runs, matching
+  the single-statement execution path.
+
+- **Queries no longer leak cached results across databases.** Cache keys use
+  the selected database, database switches and write statements invalidate
+  entries correctly, and concurrent read-back cannot repopulate stale data.
+  In-flight write invalidation also covers `USE`, `SET`, comments and
+  `WITH ... DELETE`.
+
+- **SQL execution no longer freezes the GUI or ignores cancellation.** Queries
+  run on a worker thread with cancellation, and database switching is handled
+  by the connector rather than a hard-coded MySQL `USE` statement. The
+  PostgreSQL connector now follows the explicitly selected database.
+
+- **Schema sync comparison renders its result.** Renamed loop variables no
+  longer shadow the translation function and raise `UnboundLocalError`.
+
+- **View data preview works again.** The designer no longer passes the
+  unsupported `database` argument to `BaseConnector.execute`.
+
+- **AI Agent SQL confirmation now fails closed.** A required confirmation with
+  no callback is rejected instead of silently executed.
+
+- **CSV and TSV exports neutralise spreadsheet formulas.** Text cells starting
+  with `=`, `+`, `-`, `@`, a tab or a carriage return are prefixed with an
+  apostrophe, while numeric values remain numeric.
+
+### Security
+
+- **Local password encryption no longer relies on a predictable machine name.**
+  New values use `enc:v2:` with a random master key stored in the operating
+  system keyring when available, or in a user-private key file as a fallback.
+  Legacy plaintext and `enc:v1:` values are migrated automatically while
+  retaining read compatibility for the old format.
+
+### Changed
+
+- **CI now runs type checking and the complete pre-commit suite.** Ruff and
+  mypy findings were resolved across the codebase, the dependency matrix was
+  refreshed, and the matrix generator now agrees with the end-of-file hook.
+  Existing files were mechanically reformatted with `ruff-format` as part of
+  making the repository-wide pre-commit gate pass.
+
+## [0.10.1] - 2026-12-11
+
+### Fixed
+
+This release is the outcome of a full-project code-quality audit: every module
+was reviewed, and the defects below were reproduced before the fix and are now
+covered by regression tests.
+
+- **The table grid mixed a type icon into the column name.** Every consumer
+  that read the header text — commit, sort, copy, the column manager, the saved
+  view profile — got `"Abc name"` instead of `name`, so the generated SQL
+  referenced a column that does not exist. All of them now go through one
+  identifier accessor, and saving a view profile no longer crashes.
+
+- **The SQL preview did not show what the commit would do.** The preview
+  planned the raw edit stack while the commit merged it first, so a preview of
+  two edits in one row showed one statement while the commit wrote two.
+
+- **The SQL editor executed twice after "stop",** and raised on every cursor
+  move and every repaint: `QTextEdit` was imported from `QtGui` (it lives in
+  `QtWidgets`), `selectedTexts()` was called on a `QPlainTextEdit` (which has
+  `selectedText`), and a `QTextBlock` was asked for a `boundingRect` it does
+  not have.
+
+- **SQL Server never ran `USE`, and ClickHouse batch writes never wrote.** The
+  `USE` statement was handed to a thread executor as if it were synchronous,
+  and the ClickHouse driver was given a whole `INSERT` statement where it
+  expects a table name — the error was then swallowed and reported as "0 rows
+  inserted".
+
+- **Restoring a backup crashed, and then deleted the backup.** The restore path
+  called the connector API wrongly (a `TypeError` on every restore), and the
+  "is this a temporary file?" test compared a normalised path against the raw
+  argument, so it always concluded the user's own backup was a temporary file.
+  Dumps are now written to a temporary file and moved into place atomically.
+
+- **Comparing PostgreSQL tables never worked — and reported "in sync".** The
+  PostgreSQL branch used MySQL's `%s` placeholders, so every metadata query
+  failed; the failure was swallowed into an empty result and the CLI printed
+  "✓ Tables are in sync!". A failed query is now an error, and the comparison
+  refuses tables without a primary key instead of matching them on the first
+  column (which merged rows and wrote wrong data).
+
+- **An incremental sync would delete the target's history.** The increment
+  filter was applied to the source only, so every historical row of the target
+  looked like a row to delete.
+
+- **Every MCP call failed.** The local configuration database was opened on the
+  importing thread while the MCP server runs its tools on a worker thread, so
+  SQLite refused every access ("SQLite objects created in a thread can only be
+  used in that same thread"). The store is now shared safely between threads.
+
+- **Closing the GUI hung the process.** An open connection keeps a non-daemon
+  worker thread alive (aiosqlite) and CPython joins those *before* running
+  atexit handlers, so the window closed and the process stayed alive. The
+  connection pool is now closed when the window closes and when the app exits.
+
+- **The AI agent's second tool call was always rejected.** The tool message
+  carried no `tool_call_id` and the assistant message carried no `tool_calls`,
+  so OpenAI-compatible endpoints answered 400 and the agent stopped after its
+  first tool call.
+
+- **The confirmation prompt could be walked straight past.** Only the first
+  statement of a script was classified and unknown statements were treated as
+  harmless, so `GRANT`, `LOAD DATA`, `CALL` and `SELECT 1; DROP TABLE users`
+  ran without a prompt. The whole script is classified now and anything that
+  cannot be proven read-only asks first — in the CLI and in the GUI editor too.
+
+- **Credentials leaked into logs.** `redis://:password@host`, passwords
+  containing `@`, JSON `"password"` fields and `access_token=` were not
+  redacted at all; the stored ciphertext is masked too now.
+
+- **MySQL and PostgreSQL ignored "Use SSL".** Both profiles sent the password
+  and every result set in clear text even with SSL ticked.
+
+- **A cell containing `[active]` disappeared from the CLI output.** Database
+  values were handed to Rich as markup, so they were swallowed as style tags.
+
+- **`data export --limit 10` wrote 1000 rows,** and the import/export wizard
+  opened with an empty database and table, so it could only ever fail. The
+  wizard now has a real "select database and table" step, pre-filled from the
+  object browser.
+
+- **The data transfer drove the GUI's event loop from its worker thread.**
+  asyncio loops belong to the thread that runs them, so a transfer and a query
+  at the same time could break the connection. The transfer now owns its own
+  event loop and its own connectors.
+
+- **Smaller ones, also fixed:** DuckDB dropped its bound parameters and
+  violated the connector contract; SQLite lost the rows of a `WITH` query or an
+  `INSERT ... RETURNING`; the SSH tunnel reported an `AttributeError` instead of
+  the real reason and only accepted RSA keys; MongoDB URIs did not encode
+  credentials; "Copy URI" lost the SSL flag, the charset and the timeout;
+  `ai config --api-key` never reached disk; `mysqldump` put the password on the
+  command line; the schema sync dropped tables in an order that broke foreign
+  keys and missed renamed indexes and changed column defaults.
+
+### Security
+
+- **Database and SSH passwords are encrypted at rest.** They were stored in
+  clear text in `connections.sqlite`, even though the project shipped a Fernet
+  helper for exactly this. Stored values now carry an `enc:v1:` marker, and
+  existing plain-text rows are migrated in place when the database is opened.
+  The key lives next to the database (`%APPDATA%/OpenNavicat/data/.machine_key`),
+  which protects against a copied configuration folder but not against someone
+  who already has access to your user account. The documentation now says so
+  instead of claiming the system keychain is used.
 
 ## [0.10.0] - 2026-11-23
 

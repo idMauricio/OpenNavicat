@@ -19,11 +19,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-pool_loop = _pool_loop_getter()
 from open_navicat.dal.connection_pool import connection_pool
 from open_navicat.i18n import t
+from open_navicat.ui.async_runner import run_sync
 
 _log = logging.getLogger(__name__)
 
@@ -123,7 +121,7 @@ class DataDictionaryWidget(QWidget):
         if not connector:
             return
         try:
-            tables = pool_loop.run_until_complete(connector.list_tables_with_info(self._database))
+            tables = run_sync(connector.list_tables_with_info(self._database))
             self._tables = tables
             self._table_list.setRowCount(len(tables))
             for i, info in enumerate(tables):
@@ -145,21 +143,25 @@ class DataDictionaryWidget(QWidget):
         if not connector:
             return
         try:
-            info = pool_loop.run_until_complete(
-                connector.get_table_info(self._database, table_name)
-            )
+            info = run_sync(connector.get_table_info(self._database, table_name))
             # Fill columns
             self._col_table.setRowCount(len(info.columns))
-            for i, col in enumerate(info.columns):
-                self._col_table.setItem(i, 0, QTableWidgetItem(col.name))
-                self._col_table.setItem(i, 1, QTableWidgetItem(col.data_type))
-                self._col_table.setItem(i, 2, QTableWidgetItem("YES" if col.nullable else "NO"))
-                self._col_table.setItem(i, 3, QTableWidgetItem(str(col.default or "")))
-                self._col_table.setItem(i, 4, QTableWidgetItem("PRI" if col.is_primary_key else ""))
+            for row_idx, col_info in enumerate(info.columns):
+                self._col_table.setItem(row_idx, 0, QTableWidgetItem(col_info.name))
+                self._col_table.setItem(row_idx, 1, QTableWidgetItem(col_info.data_type))
                 self._col_table.setItem(
-                    i, 5, QTableWidgetItem("AUTO" if col.is_auto_increment else "")
+                    row_idx, 2, QTableWidgetItem("YES" if col_info.nullable else "NO")
                 )
-                self._col_table.setItem(i, 6, QTableWidgetItem(col.comment))
+                self._col_table.setItem(row_idx, 3, QTableWidgetItem(str(col_info.default or "")))
+                self._col_table.setItem(
+                    row_idx, 4, QTableWidgetItem("PRI" if col_info.is_primary_key else "")
+                )
+                self._col_table.setItem(
+                    row_idx,
+                    5,
+                    QTableWidgetItem("AUTO" if col_info.is_auto_increment else ""),
+                )
+                self._col_table.setItem(row_idx, 6, QTableWidgetItem(col_info.comment))
 
             # DDL
             from open_navicat.services.metadata_service import metadata_service
@@ -210,9 +212,7 @@ class DataDictionaryWidget(QWidget):
 
             try:
                 connector = connection_pool.get(self._connection_id)
-                table_info = pool_loop.run_until_complete(
-                    connector.get_table_info(self._database, info["name"])
-                )
+                table_info = run_sync(connector.get_table_info(self._database, info["name"]))
                 for col in table_info.columns:
                     lines.append(
                         f"<tr><td>{col.name}</td><td>{col.data_type}</td>"
@@ -269,9 +269,7 @@ class DataDictionaryWidget(QWidget):
             html_lines.append(f"<table><tr><th>{ths}</th></tr>")
             try:
                 connector = connection_pool.get(self._connection_id)
-                table_info = pool_loop.run_until_complete(
-                    connector.get_table_info(self._database, info["name"])
-                )
+                table_info = run_sync(connector.get_table_info(self._database, info["name"]))
                 for col in table_info.columns:
                     html_lines.append(
                         f"<tr><td>{col.name}</td><td>{col.data_type}</td>"

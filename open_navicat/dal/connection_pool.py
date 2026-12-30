@@ -40,6 +40,22 @@ def _get_loop() -> asyncio.AbstractEventLoop:
     return _loop
 
 
+def _tunnel_detail(message: str, raw: object) -> str:
+    """Add the tunnel's own failure reason to the message.
+
+    ``SSHTunnel`` now records *why* the tunnel failed (authentication refused,
+    host unreachable, unsupported key type, ...).  Without it the user only
+    ever saw "ssh tunnel to host:22 failed" and could not tell a wrong
+    password from an unreachable server.
+    """
+    if raw is None:
+        return message
+    reason = str(raw).strip()
+    if not reason:
+        return message
+    return f"{message}: {reason}"
+
+
 class ConnectionPool:
     """Manages active database connector instances, keyed by connection ID."""
 
@@ -95,7 +111,9 @@ class ConnectionPool:
                     raw = getattr(tunnel, "last_error", None)
                     return self._fail(
                         SSHTunnelError(
-                            f"ssh tunnel to {info.ssh_host}:{info.ssh_port} failed",
+                            _tunnel_detail(
+                                f"ssh tunnel to {info.ssh_host}:{info.ssh_port} failed", raw
+                            ),
                             from_exc=raw,
                         ),
                         info.name,
@@ -104,7 +122,9 @@ class ConnectionPool:
                 raw = getattr(tunnel, "last_error", None) or exc
                 return self._fail(
                     SSHTunnelError(
-                        f"ssh tunnel to {info.ssh_host}:{info.ssh_port} failed",
+                        _tunnel_detail(
+                            f"ssh tunnel to {info.ssh_host}:{info.ssh_port} failed", raw
+                        ),
                         from_exc=raw,
                     ),
                     info.name,
@@ -130,6 +150,7 @@ class ConnectionPool:
             pool_min=pool_min,
             pool_max=pool_max,
             use_ssl=info.use_ssl,
+            ssl_mode=info.ssl_mode,
             ssl_ca=info.ssl_ca,
             ssl_cert=info.ssl_cert,
             ssl_key=info.ssl_key,
@@ -179,16 +200,18 @@ class ConnectionPool:
         # they kept one, otherwise describe what was attempted.
         raw = getattr(connector, "last_error", None)
         if isinstance(raw, NavicatError):
-            err: NavicatError = raw
+            failure: NavicatError = raw
         elif raw is not None:
-            err = NavicatError.from_exception(raw, source=SOURCE_CONNECTION, stage=STAGE_CONNECT)
+            failure = NavicatError.from_exception(
+                raw, source=SOURCE_CONNECTION, stage=STAGE_CONNECT
+            )
         else:
-            err = DatabaseConnectionError(
+            failure = DatabaseConnectionError(
                 f"could not connect to {spec.display_name} at {host}:{port} as {info.user}",
                 source=SOURCE_CONNECTION,
                 stage=STAGE_CONNECT,
             )
-        return self._fail(err, info.name)
+        return self._fail(failure, info.name)
 
     def get(self, connection_id: str) -> BaseConnector | None:
         connector = self._connectors.get(connection_id)
@@ -222,3 +245,23 @@ class ConnectionPool:
 
 # Module-level singleton
 connection_pool = ConnectionPool()
+
+
+def close_open_connections() -> None:
+    """Shut every pooled connection down.
+
+    Engine connectors run their I/O on background threads (aiosqlite starts a
+    non-daemon worker per connection, ClickHouse/SQL Server/Oracle use
+    ThreadPoolExecutors).  CPython joins non-daemon threads *before* it runs
+    atexit handlers, so a plain ``atexit`` hook never gets the chance to close
+    them: the process hangs in interpreter shutdown instead.  Teardown therefore
+    has to run explicitly, before the interpreter starts shutting down.
+
+    Both entry points (CLI and GUI) call this.  It never raises: a failure
+    during teardown must not mask the real exit code.
+    """
+    try:
+        if connection_pool.active_connections:
+            connection_pool.close_all()
+    except Exception:  # noqa: BLE001 - teardown must never raise
+        logger.warning("close_open_connections failed", exc_info=True)

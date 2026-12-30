@@ -12,29 +12,95 @@ from open_navicat.models.table_schema import TableInfo
 # ponytail: pattern registry — extend by adding (column_pattern, generator_fn) tuples
 
 _NAMES = [
-    "Alice", "Bob", "Charlie", "Diana", "Eve", "Frank", "Grace", "Hank",
-    "Iris", "Jack", "Kate", "Leo", "Mia", "Noah", "Olivia", "Paul",
-    "Quinn", "Rose", "Sam", "Tina", "Uma", "Vic", "Wendy", "Xander",
-    "Yara", "Zane", "张三", "李四", "王五", "赵六", "钱七", "孙八",
+    "Alice",
+    "Bob",
+    "Charlie",
+    "Diana",
+    "Eve",
+    "Frank",
+    "Grace",
+    "Hank",
+    "Iris",
+    "Jack",
+    "Kate",
+    "Leo",
+    "Mia",
+    "Noah",
+    "Olivia",
+    "Paul",
+    "Quinn",
+    "Rose",
+    "Sam",
+    "Tina",
+    "Uma",
+    "Vic",
+    "Wendy",
+    "Xander",
+    "Yara",
+    "Zane",
+    "张三",
+    "李四",
+    "王五",
+    "赵六",
+    "钱七",
+    "孙八",
 ]
 
 _SURNAMES = [
-    "Smith", "Johnson", "Williams", "Brown", "Jones", "Garcia", "Miller",
-    "Davis", "Rodriguez", "Martinez", "Anderson", "Taylor", "Thomas",
-    "王", "李", "张", "刘", "陈", "杨", "黄", "赵",
+    "Smith",
+    "Johnson",
+    "Williams",
+    "Brown",
+    "Jones",
+    "Garcia",
+    "Miller",
+    "Davis",
+    "Rodriguez",
+    "Martinez",
+    "Anderson",
+    "Taylor",
+    "Thomas",
+    "王",
+    "李",
+    "张",
+    "刘",
+    "陈",
+    "杨",
+    "黄",
+    "赵",
 ]
 
 _DOMAINS = ["example.com", "test.org", "demo.net", "sample.io", "mail.com"]
 
 _STREETS = [
-    "Main St", "Oak Ave", "Pine Rd", "Elm Blvd", "Cedar Ln",
-    "Maple Dr", "1st Ave", "2nd St", "3rd Blvd", "Park Rd",
-    "中山路", "解放路", "人民路", "建设路", "文化路",
+    "Main St",
+    "Oak Ave",
+    "Pine Rd",
+    "Elm Blvd",
+    "Cedar Ln",
+    "Maple Dr",
+    "1st Ave",
+    "2nd St",
+    "3rd Blvd",
+    "Park Rd",
+    "中山路",
+    "解放路",
+    "人民路",
+    "建设路",
+    "文化路",
 ]
 
 _CITIES = [
-    "New York", "Los Angeles", "Chicago", "Houston", "Phoenix",
-    "Beijing", "Shanghai", "Shenzhen", "Guangzhou", "Hangzhou",
+    "New York",
+    "Los Angeles",
+    "Chicago",
+    "Houston",
+    "Phoenix",
+    "Beijing",
+    "Shanghai",
+    "Shenzhen",
+    "Guangzhou",
+    "Hangzhou",
 ]
 
 _COUNTRIES = ["US", "CN", "JP", "UK", "DE", "FR", "KR", "CA", "AU", "BR"]
@@ -134,7 +200,19 @@ class DataGeneratorService:
             return self._gen_title()
 
         # Description/Content/Body/Text/Remark/Note/Comment
-        if any(k in col_name for k in ("description", "content", "body", "text", "remark", "note", "comment", "summary")):
+        if any(
+            k in col_name
+            for k in (
+                "description",
+                "content",
+                "body",
+                "text",
+                "remark",
+                "note",
+                "comment",
+                "summary",
+            )
+        ):
             return self._gen_text()
 
         # Status
@@ -145,11 +223,13 @@ class DataGeneratorService:
         if any(k in col_name for k in ("type", "category", "kind")):
             return random.choice(["type_a", "type_b", "type_c", "default"])
 
-        # Price/Cost/Amount/Balance
-        if any(k in col_name for k in ("price", "cost", "amount", "balance", "total", "sum")):
+        # Price/Cost/Balance/Total/Sum — a monetary value, two decimals.
+        # ``amount`` is deliberately absent: it is a count of things, and a
+        # monetary column says so (``total_amount``, ``price``, ``cost``).
+        if any(k in col_name for k in ("price", "cost", "balance", "total", "sum")):
             return round(random.uniform(1.0, 9999.99), 2)
 
-        # Quantity/Count/Num
+        # Quantity/Count/Num/Amount — a whole number of items.
         if any(k in col_name for k in ("quantity", "count", "num", "amount")):
             return random.randint(1, 100)
 
@@ -228,7 +308,9 @@ class DataGeneratorService:
     # ---- generators ----
 
     def _gen_email(self) -> str:
-        name = "".join(random.choices(string.ascii_lowercase + string.digits, k=random.randint(5, 12)))
+        name = "".join(
+            random.choices(string.ascii_lowercase + string.digits, k=random.randint(5, 12))
+        )
         return f"{name}@{random.choice(_DOMAINS)}"
 
     def _gen_phone(self) -> str:
@@ -247,12 +329,32 @@ class DataGeneratorService:
 
     def _gen_title(self) -> str:
         adjectives = ["New", "Best", "Top", "Essential", "Advanced", "Quick", "Simple", "Modern"]
-        nouns = ["Guide", "Tutorial", "Review", "Introduction", "Overview", "Summary", "Analysis", "Report"]
+        nouns = [
+            "Guide",
+            "Tutorial",
+            "Review",
+            "Introduction",
+            "Overview",
+            "Summary",
+            "Analysis",
+            "Report",
+        ]
         return f"{random.choice(adjectives)} {random.choice(nouns)}"
 
     def _gen_text(self, short: bool = False) -> str:
         if short:
-            words = ["lorem", "ipsum", "dolor", "sit", "amet", "data", "test", "sample", "example", "demo"]
+            words = [
+                "lorem",
+                "ipsum",
+                "dolor",
+                "sit",
+                "amet",
+                "data",
+                "test",
+                "sample",
+                "example",
+                "demo",
+            ]
             n = random.randint(3, 8)
             return " ".join(random.choices(words, k=n))
         paragraphs = [
@@ -264,7 +366,9 @@ class DataGeneratorService:
         return random.choice(paragraphs)
 
     def _gen_past_datetime(self) -> str:
-        dt = datetime.now() - timedelta(days=random.randint(0, 365), hours=random.randint(0, 23), minutes=random.randint(0, 59))
+        dt = datetime.now() - timedelta(
+            days=random.randint(0, 365), hours=random.randint(0, 23), minutes=random.randint(0, 59)
+        )
         return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 

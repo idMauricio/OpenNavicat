@@ -22,6 +22,7 @@ from open_navicat.i18n import t
 from open_navicat.services.ai_service import ai_service
 from open_navicat.services.connection_manager import connection_manager
 from open_navicat.services.metadata_service import metadata_service
+from open_navicat.ui.async_runner import AsyncCall
 
 _log = logging.getLogger(__name__)
 from open_navicat.ui.glass_theme import (
@@ -51,7 +52,8 @@ class ChatBubble(QFrame):
         # Role label
         role = QLabel(t("ai_copilot.role.user") if self._is_user else t("ai_copilot.role.ai"), self)
         role.setStyleSheet(
-            f"font-size: 10px; color: {TEXT_MUTED};" if self._is_user
+            f"font-size: 10px; color: {TEXT_MUTED};"
+            if self._is_user
             else f"font-size: 10px; color: {TEXT_ACCENT};"
         )
         layout.addWidget(role)
@@ -62,8 +64,8 @@ class ChatBubble(QFrame):
         msg.setStyleSheet(
             f"font-size: 12px; color: {TEXT_PRIMARY}; background: rgba(9, 71, 113, 0.6); "
             f"border-radius: 8px; padding: 8px 12px; border: 1px solid {BORDER_LIGHT};"
-            if self._is_user else
-            f"font-size: 12px; color: {TEXT_SECONDARY}; background: {GLASS_DARK}; "
+            if self._is_user
+            else f"font-size: 12px; color: {TEXT_SECONDARY}; background: {GLASS_DARK}; "
             f"border-radius: 8px; padding: 8px 12px; border: 1px solid {BORDER_MEDIUM};"
         )
         msg.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -82,6 +84,11 @@ class AICopilotSidebar(QWidget):
         self._is_open = False
         self._anim: QPropertyAnimation | None = None
         self._conversation_history: list[dict] = []  # For save/load
+        #: Runs the (blocking) AI request on a worker thread and delivers the
+        #: answer through Qt signals, i.e. on this widget's thread.
+        self._ai_call = AsyncCall(self)
+        self._ai_call.succeeded.connect(self._show_ai_response)
+        self._ai_call.failed.connect(self._on_ai_failed)
         self._setup_ui()
 
     # ---- public API ----
@@ -218,7 +225,9 @@ class AICopilotSidebar(QWidget):
 
         # Input area — glass
         input_area = QWidget(self)
-        input_area.setStyleSheet(f"background: {GLASS_LIGHT}; border-top: 1px solid {BORDER_MEDIUM};")
+        input_area.setStyleSheet(
+            f"background: {GLASS_LIGHT}; border-top: 1px solid {BORDER_MEDIUM};"
+        )
         i_layout = QVBoxLayout(input_area)
         i_layout.setContentsMargins(8, 8, 8, 8)
         i_layout.setSpacing(6)
@@ -273,6 +282,7 @@ class AICopilotSidebar(QWidget):
     def _open_ai_config(self) -> None:
         """Open AI configuration dialog."""
         from open_navicat.ui.dialogs.ai_config_dialog import AIConfigDialog
+
         dlg = AIConfigDialog(self.window())
         dlg.exec()
 
@@ -322,21 +332,29 @@ class AICopilotSidebar(QWidget):
         from PySide6.QtWidgets import QLineEdit
 
         from open_navicat.config import config
-        name, ok = QInputDialog.getText(self, t("ai_copilot.save_dialog.title"), t("ai_copilot.save_dialog.prompt"), QLineEdit.EchoMode.Normal,
-                                        t("ai_copilot.save_dialog.default_name", n=len(self._conversation_history)))
+
+        name, ok = QInputDialog.getText(
+            self,
+            t("ai_copilot.save_dialog.title"),
+            t("ai_copilot.save_dialog.prompt"),
+            QLineEdit.EchoMode.Normal,
+            t("ai_copilot.save_dialog.default_name", n=len(self._conversation_history)),
+        )
         if ok and name:
             saved = config.get("ai_conversations", [])
             saved.append({"name": name.strip(), "messages": self._conversation_history})
             config.set("ai_conversations", saved)
-            self._remove_thinking() if hasattr(self, '_remove_thinking') else None
+            self._remove_thinking() if hasattr(self, "_remove_thinking") else None
 
     def _load_conversation(self) -> None:
         """Load a saved conversation from local config."""
         from open_navicat.config import config
+
         saved = config.get("ai_conversations", [])
         if not saved:
             return
         from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QListWidget, QVBoxLayout
+
         dlg = QDialog(self.window())
         dlg.setWindowTitle(t("ai_copilot.load_dialog.title"))
         dlg.setMinimumWidth(350)
@@ -344,10 +362,12 @@ class AICopilotSidebar(QWidget):
         layout.addWidget(QLabel(t("ai_copilot.load_dialog.prompt")))
         lst = QListWidget(dlg)
         for s in saved:
-            lst.addItem(t("ai_copilot.load_dialog.item", name=s['name'], count=len(s['messages'])))
+            lst.addItem(t("ai_copilot.load_dialog.item", name=s["name"], count=len(s["messages"])))
         lst.setCurrentRow(0)
         layout.addWidget(lst)
-        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dlg)
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dlg
+        )
         btns.button(QDialogButtonBox.StandardButton.Ok).setText(t("common.ok"))
         btns.button(QDialogButtonBox.StandardButton.Cancel).setText(t("common.cancel"))
         btns.accepted.connect(dlg.accept)
@@ -360,10 +380,14 @@ class AICopilotSidebar(QWidget):
                 # Directly set history without triggering add methods
                 for msg in saved[row]["messages"]:
                     if msg["role"] == "user":
-                        bubble = ChatBubble(msg["content"], is_user=True, parent=self._messages_widget)
+                        bubble = ChatBubble(
+                            msg["content"], is_user=True, parent=self._messages_widget
+                        )
                         self._messages_layout.addWidget(bubble)
                     else:
-                        bubble = ChatBubble(msg["content"], is_user=False, parent=self._messages_widget)
+                        bubble = ChatBubble(
+                            msg["content"], is_user=False, parent=self._messages_widget
+                        )
                         self._messages_layout.addWidget(bubble)
                 self._conversation_history = list(saved[row]["messages"])
 
@@ -413,23 +437,19 @@ class AICopilotSidebar(QWidget):
                 sql_widget.setTextFormat(Qt.TextFormat.RichText)
                 sql_widget.setText(
                     f'<pre style="background:#1e1e1e; color:#569cd6; '
-                    f'padding:8px 12px; border-radius:4px; '
-                    f'font-family:Consolas,monospace; font-size:11px; '
+                    f"padding:8px 12px; border-radius:4px; "
+                    f"font-family:Consolas,monospace; font-size:11px; "
                     f'line-height:1.5; overflow-x:auto;">'
-                    f'{part.strip()}</pre>'
+                    f"{part.strip()}</pre>"
                 )
                 sql_widget.setMaximumWidth(500)
-                sql_widget.setTextInteractionFlags(
-                    Qt.TextInteractionFlag.TextSelectableByMouse
-                )
+                sql_widget.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
                 self._messages_layout.addWidget(sql_widget)
 
     def _show_thinking(self) -> None:
-        self._thinking = QLabel(self._messages_widget)
+        self._thinking: QLabel | None = QLabel(self._messages_widget)
         self._thinking.setText(t("ai_copilot.thinking"))
-        self._thinking.setStyleSheet(
-            "font-size: 12px; color: #888; padding: 8px 12px;"
-        )
+        self._thinking.setStyleSheet("font-size: 12px; color: #888; padding: 8px 12px;")
         self._messages_layout.addWidget(self._thinking)
 
     def _remove_thinking(self) -> None:
@@ -466,13 +486,9 @@ class AICopilotSidebar(QWidget):
                 for db in dbs[:3]:
                     tables = metadata_service.list_tables(active_ids[0], db.name)
                     for table in tables[:10]:
-                        info = metadata_service.get_table_info(
-                            active_ids[0], db.name, table
-                        )
+                        info = metadata_service.get_table_info(active_ids[0], db.name, table)
                         if info:
-                            cols = ", ".join(
-                                f"{c.name}({c.data_type})" for c in info.columns[:8]
-                            )
+                            cols = ", ".join(f"{c.name}({c.data_type})" for c in info.columns[:8])
                             lines.append(f"{db.name}.{table}: {cols}")
                 schema_context = "\n".join(lines)
             except Exception as e:
@@ -482,11 +498,9 @@ class AICopilotSidebar(QWidget):
         self._show_thinking()
         QApplication.processEvents()
 
-        # Run AI call in background thread, then update UI on main thread
-        mode = self._current_mode
-        import threading
-        thread = threading.Thread(target=self._async_ai_call, args=(text, schema_context, mode), daemon=True)
-        thread.start()
+        # The request is blocking HTTP; AsyncCall runs it off the GUI thread
+        # and delivers the answer on it.
+        self._async_ai_call(text, schema_context, self._current_mode)
 
     def _handle_sql_command(self, sql: str) -> None:
         """Execute raw SQL and display results."""
@@ -498,18 +512,35 @@ class AICopilotSidebar(QWidget):
                 self._show_ai_response(t("ai_copilot.no_connection"))
                 return
             from open_navicat.services.query_engine import query_engine
+
             result = query_engine.execute(active_ids[0], sql)
             if not result.success:
-                self._show_ai_response(f"{t('ai_copilot.sql_error')}:\n```\n{result.error_message}\n```")
+                self._show_ai_response(
+                    f"{t('ai_copilot.sql_error')}:\n```\n{result.error_message}\n```"
+                )
                 return
             if result.is_select:
                 rows = []
                 for row in result.rows[:50]:
-                    rows.append({c.name: str(v) if v is not None else t("common.null") for c, v in zip(result.columns, row)})
+                    rows.append(
+                        {
+                            c.name: str(v) if v is not None else t("common.null")
+                            for c, v in zip(result.columns, row)
+                        }
+                    )
                 import json
-                self._show_ai_response(f"{t('ai_copilot.query_success', rows=result.row_count, ms=f'{result.execution_time_ms:.1f}')}\n```json\n{json.dumps(rows[:10], indent=2, ensure_ascii=False)}\n```")
+
+                self._show_ai_response(
+                    f"{t('ai_copilot.query_success', rows=result.row_count, ms=f'{result.execution_time_ms:.1f}')}\n```json\n{json.dumps(rows[:10], indent=2, ensure_ascii=False)}\n```"
+                )
             else:
-                self._show_ai_response(t("ai_copilot.execute_success", rows=result.affected_rows, ms=f'{result.execution_time_ms:.1f}'))
+                self._show_ai_response(
+                    t(
+                        "ai_copilot.execute_success",
+                        rows=result.affected_rows,
+                        ms=f"{result.execution_time_ms:.1f}",
+                    )
+                )
         except Exception as e:
             self._show_ai_response(t("ai_copilot.execute_error", error=e))
 
@@ -532,34 +563,61 @@ class AICopilotSidebar(QWidget):
                     if info:
                         cols = ", ".join(f"{c.name}({c.data_type})" for c in info.columns[:10])
                         lines.append(f"  ├ {table}: {cols}")
-            self._show_ai_response(t("ai_copilot.schema_context_title") + "\n```\n" + "\n".join(lines) + "\n```")
+            self._show_ai_response(
+                t("ai_copilot.schema_context_title") + "\n```\n" + "\n".join(lines) + "\n```"
+            )
         except Exception as e:
             self._show_ai_response(t("ai_copilot.schema_fetch_failed", error=e))
 
     def _async_ai_call(self, text: str, schema_context: str, mode: str) -> None:
-        """Run AI call in background thread, then update UI via timer."""
-        response = ""
+        """Run the AI request off the GUI thread; the answer arrives by signal.
+
+        Nothing here touches a widget: ``AsyncCall`` emits ``succeeded`` or
+        ``failed`` and Qt delivers them on this widget's thread.
+        """
+        if self._ai_call.running:
+            # A newer question supersedes the older answer; the abandoned call
+            # is told to drop its result rather than interleaving two replies.
+            self._ai_call.cancel()
+        self._ai_call.start(lambda: self._compute_ai_response(text, schema_context, mode))
+
+    def _compute_ai_response(self, text: str, schema_context: str, mode: str) -> str:
+        """The blocking part: one AI request, formatted for display."""
         try:
             if mode == "optimize":
                 result = ai_service.optimize(text)
-                response = result if result else t("ai_copilot.analysis_failed")
-            elif mode == "design":
+                return result if result else t("ai_copilot.analysis_failed")
+            if mode == "design":
                 result = ai_service.design_schema(text)
-                response = f"{t('ai_copilot.design_result')}\n\n```sql\n{result}\n```" if result else t("ai_copilot.analysis_failed")
-            elif mode == "generate":
-                result = ai_service.generate_data(None, 10, text)
-                response = f"{t('ai_copilot.generate_result', count=len(result))}\n```json\n{str(result[:3])}\n```"
-            else:
-                result = ai_service.nl2sql(text, schema_context)
-                if result:
-                    response = f"{t('ai_copilot.sql_result')}\n\n```sql\n{result}\n```\n\n{t('ai_copilot.sql_result_tip')}"
-                else:
-                    response = t("ai_copilot.cant_understand")
-        except Exception as e:
-            response = t("ai_copilot.service_error", error=e)
+                return (
+                    f"{t('ai_copilot.design_result')}\n\n```sql\n{result}\n```"
+                    if result
+                    else t("ai_copilot.analysis_failed")
+                )
+            if mode == "generate":
+                generated = ai_service.generate_data(None, 10, text)
+                return (
+                    f"{t('ai_copilot.generate_result', count=len(generated))}"
+                    f"\n```json\n{str(generated[:3])}\n```"
+                )
+            result = ai_service.nl2sql(text, schema_context)
+            if result:
+                return (
+                    f"{t('ai_copilot.sql_result')}\n\n```sql\n{result}\n```"
+                    f"\n\n{t('ai_copilot.sql_result_tip')}"
+                )
+            return t("ai_copilot.cant_understand")
+        except Exception as e:  # noqa: BLE001 - shown to the user as a message
+            _log.warning("AI copilot request failed: %s", e, exc_info=True)
+            return t("ai_copilot.service_error", error=e)
 
-        # Update UI on main thread
-        QTimer.singleShot(0, lambda r=response: self._show_ai_response(r))
+    def _on_ai_failed(self, message: str) -> None:
+        """A worker-thread failure shown to the user."""
+        if message == "cancelled":
+            # Superseded by a newer request, whose own flow owns the thinking
+            # indicator; touching it here would hide the new request's spinner.
+            return
+        self._show_ai_response(t("ai_copilot.service_error", error=message))
 
     def _show_ai_response(self, text: str) -> None:
         """Display AI response (called on main thread after async completion)."""
@@ -570,9 +628,7 @@ class AICopilotSidebar(QWidget):
     def _scroll_to_bottom(self) -> None:
         scroll = self.parent().findChild(QScrollArea)
         if scroll:
-            scroll.verticalScrollBar().setValue(
-                scroll.verticalScrollBar().maximum()
-            )
+            scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
 
     def _quick_action(self, prompt: str) -> None:
         self._input.setText(prompt)

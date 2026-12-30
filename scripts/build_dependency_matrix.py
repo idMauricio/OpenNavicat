@@ -30,6 +30,9 @@ OUT = ROOT / "docs" / "module_dependency_matrix.md"
 LAYERS: dict[str, int] = {
     "models": 0,
     "errors": 0,
+    # `flags` is the single place process-level switches are parsed; it imports
+    # nothing from this package, so everything else may read it.
+    "flags": 0,
     "drivers": 1,
     "dal": 1,
     "utils": 1,
@@ -40,6 +43,10 @@ LAYERS: dict[str, int] = {
     # here is what makes the guard actually police that edge -- an undeclared
     # unit is skipped by the violation check.
     "sql": 1,
+    # `security` is the policy core (tiers, policy file, approvals, audit).  It
+    # sits below `mcp` and `services` so both can enforce the same rules without
+    # importing an adapter, and above `errors`/`config` which it builds on.
+    "security": 1,
     "services": 2,
     "plugin": 2,
     "plugins": 2,
@@ -200,7 +207,9 @@ def main(argv: list[str] | None = None) -> int:
         for src, tgt, ls, lt, path in violations:
             lines.append(f"| `{src}` | `{tgt}` | {ls} | {lt} | `{path.relative_to(ROOT)}` |")
     lines.append("")
-    rendered = "\n".join(lines) + "\n"
+    # Exactly one trailing newline: ``--check`` must agree with the
+    # end-of-file-fixer pre-commit hook in CI.
+    rendered = "\n".join(lines).rstrip("\n") + "\n"
     if args.check:
         current = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
         stale = current != rendered

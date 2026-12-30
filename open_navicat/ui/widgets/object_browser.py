@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -155,7 +156,7 @@ class ObjectBrowser(QTreeWidget):
         # Results of the last cross-database search, shown as a flat list.
         self._search_results_item: QTreeWidgetItem | None = None
         # The "导入/导出" dropdown that floats above the tree's top margin.
-        self._io_button: QPushButton | None = None
+        self._io_button: QPushButton | QToolButton | None = None
         self._setup_ui()
         self._setup_io_menu()
         self._load_saved_connections()
@@ -185,8 +186,6 @@ class ObjectBrowser(QTreeWidget):
         action, so migration never depends on knowing which file to pick from a
         generic dialog first.
         """
-        from PySide6.QtWidgets import QToolButton
-
         button = QToolButton(self)
         button.setObjectName("ioMenuButton")
         button.setText(t("browser.io_menu"))
@@ -281,6 +280,8 @@ class ObjectBrowser(QTreeWidget):
         """Find existing group item or create one."""
         for i in range(self.topLevelItemCount()):
             item = self.topLevelItem(i)
+            if item is None:
+                continue
             data = item.data(0, Qt.ItemDataRole.UserRole)
             if data and data.get("type") == "group" and data.get("name") == group_name:
                 return item
@@ -377,6 +378,8 @@ class ObjectBrowser(QTreeWidget):
         lowered = query.lower()
         for i in range(self.topLevelItemCount()):
             item = self.topLevelItem(i)
+            if item is None:
+                continue
             self._apply_filter(item, lowered)
 
     def _clear_search_results(self) -> None:
@@ -758,9 +761,7 @@ class ObjectBrowser(QTreeWidget):
         """Open a tab showing table list with metadata columns."""
         from PySide6.QtWidgets import QHeaderView, QTableWidget
 
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
+        from open_navicat.ui.async_runner import run_sync
 
         mw = self.window()
         if not hasattr(mw, "_workspace"):
@@ -771,7 +772,7 @@ class ObjectBrowser(QTreeWidget):
             return
 
         try:
-            tables = pool_loop.run_until_complete(connector.list_tables_with_info(db_name))
+            tables = run_sync(connector.list_tables_with_info(db_name))
         except Exception as e:
             logger.warning("_open_table_list failed: %s", e)
             tables = []
@@ -832,15 +833,13 @@ class ObjectBrowser(QTreeWidget):
             table_widget.setItem(row, 4, QTableWidgetItem(info.get("engine", "")))
 
     def _reload_table_list(self, conn_id: str, db_name: str, table_widget: QTableWidget) -> None:
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
+        from open_navicat.ui.async_runner import run_sync
 
         connector = connection_pool.get(conn_id)
         if not connector:
             return
         try:
-            tables = pool_loop.run_until_complete(connector.list_tables_with_info(db_name))
+            tables = run_sync(connector.list_tables_with_info(db_name))
             self._populate_table_list(table_widget, tables)
         except Exception as e:
             logger.warning("_reload_table_list failed: %s", e)
@@ -947,16 +946,14 @@ class ObjectBrowser(QTreeWidget):
         )
         if ret != QMessageBox.StandardButton.Yes:
             return
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
         from open_navicat.dal.connection_pool import connection_pool
+        from open_navicat.ui.async_runner import run_sync
 
         connector = connection_pool.get(conn_id)
         if not connector:
             return
         try:
-            pool_loop.run_until_complete(connector.execute(f"DROP TABLE `{table_name}`"))
+            run_sync(connector.execute(f"DROP TABLE `{table_name}`"))
             self._reload_table_list(conn_id, db_name, table_widget)
         except Exception as e:
             logger.warning("drop table failed: %s", e)
@@ -973,17 +970,15 @@ class ObjectBrowser(QTreeWidget):
         dlg.setDefaultButton(QMessageBox.StandardButton.No)
         if dlg.exec() != QMessageBox.DialogCode.Accepted or not cb.isChecked():
             return
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
         from open_navicat.dal.connection_pool import connection_pool
+        from open_navicat.ui.async_runner import run_sync
 
         connector = connection_pool.get(conn_id)
         if not connector:
             return
         engine = self._engine_of(conn_id)
         try:
-            pool_loop.run_until_complete(
+            run_sync(
                 connector.execute(f"TRUNCATE TABLE {quote_qualified(table_name, engine, db_name)}")
             )
         except Exception as e:
@@ -1011,10 +1006,8 @@ class ObjectBrowser(QTreeWidget):
         )
         if not ok or not new_name.strip() or new_name.strip() == old_name:
             return
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
         from open_navicat.dal.connection_pool import connection_pool
+        from open_navicat.ui.async_runner import run_sync
 
         connector = connection_pool.get(conn_id)
         if not connector:
@@ -1023,9 +1016,7 @@ class ObjectBrowser(QTreeWidget):
         engine = self._engine_of(conn_id)
         old_ref = quote_qualified(old_name, engine, db_name)
         try:
-            pool_loop.run_until_complete(
-                connector.execute(_rename_table_sql(engine, old_ref, old_name, new, db_name))
-            )
+            run_sync(connector.execute(_rename_table_sql(engine, old_ref, old_name, new, db_name)))
             self._reload_table_list(conn_id, db_name, table_widget)
         except Exception as e:
             logger.warning("rename table failed: %s", e)
@@ -1089,12 +1080,10 @@ class ObjectBrowser(QTreeWidget):
                 return
 
         # 复用 connection_pool 的事件循环，否则 aiomysql 报 "attached to a different loop"
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
+        from open_navicat.ui.async_runner import run_sync
 
         try:
-            dbs = pool_loop.run_until_complete(connector.list_databases())
+            dbs = run_sync(connector.list_databases())
         except Exception as e:
             logger.error("_expand_connection: list_databases failed: %s", e, exc_info=True)
             item.setText(0, item.text(0) + " " + t("browser.error"))
@@ -1149,10 +1138,6 @@ class ObjectBrowser(QTreeWidget):
         if connector is None:
             return
 
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
-
         catalog = self._catalog_for(conn_id, db_name)
         conn_name = self._connection_name(conn_id)
 
@@ -1166,9 +1151,7 @@ class ObjectBrowser(QTreeWidget):
                 self._populate_saved_queries(cat_item, conn_id, db_name)
                 continue
 
-            objects = self._list_category(
-                connector, pool_loop, cat_key, db_name, conn_id, conn_name, catalog
-            )
+            objects = self._list_category(connector, cat_key, db_name, conn_id, conn_name, catalog)
             if not objects:
                 # A category with nothing in it stays visible but plainly empty,
                 # so the user can tell "none exist" from "not loaded".
@@ -1198,13 +1181,13 @@ class ObjectBrowser(QTreeWidget):
         label = t(cat_key)
         return label if not count else f"{label}  ({count})"
 
-    def _list_category(
-        self, connector, pool_loop, cat_key, db_name, conn_id, conn_name, catalog
-    ) -> list:
+    def _list_category(self, connector, cat_key, db_name, conn_id, conn_name, catalog) -> list:
         """Fetch one category's objects and record them in the catalog."""
+        from open_navicat.ui.async_runner import run_sync
+
         try:
             if "tables" in cat_key:
-                names = pool_loop.run_until_complete(connector.list_tables(db_name))
+                names = run_sync(connector.list_tables(db_name))
                 catalog.add_all(
                     objects_from_names(
                         names,
@@ -1220,7 +1203,7 @@ class ObjectBrowser(QTreeWidget):
                     if o.kind is ObjectKind.TABLE and o.database == db_name
                 ]
             if "views" in cat_key:
-                names = pool_loop.run_until_complete(connector.list_views(db_name))
+                names = run_sync(connector.list_views(db_name))
                 catalog.add_all(
                     objects_from_names(
                         names,
@@ -1236,7 +1219,7 @@ class ObjectBrowser(QTreeWidget):
                     if o.kind is ObjectKind.VIEW and o.database == db_name
                 ]
             if "procedures" in cat_key or "functions" in cat_key:
-                routines = pool_loop.run_until_complete(connector.list_routines(db_name))
+                routines = run_sync(connector.list_routines(db_name))
                 refs = objects_from_routines(
                     routines,
                     connection_id=conn_id,
@@ -1247,7 +1230,7 @@ class ObjectBrowser(QTreeWidget):
                 wanted = ObjectKind.PROCEDURE if "procedures" in cat_key else ObjectKind.FUNCTION
                 return [r for r in refs if r.kind is wanted]
             if "triggers" in cat_key:
-                triggers = pool_loop.run_until_complete(connector.list_triggers(db_name))
+                triggers = run_sync(connector.list_triggers(db_name))
                 refs = objects_from_triggers(
                     triggers,
                     connection_id=conn_id,
@@ -1301,13 +1284,11 @@ class ObjectBrowser(QTreeWidget):
         connector = connection_pool.get(conn_id)
         if connector is None:
             return
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
+        from open_navicat.ui.async_runner import run_sync
 
         item.takeChildren()
         try:
-            info = pool_loop.run_until_complete(connector.get_table_info(db_name, table_name))
+            info = run_sync(connector.get_table_info(db_name, table_name))
         except Exception as exc:  # noqa: BLE001 - metadata is best effort
             logger.warning("table detail for %s failed: %s", table_name, exc)
             return
@@ -1364,6 +1345,8 @@ class ObjectBrowser(QTreeWidget):
         """Display name for a connection id, for search results."""
         for i in range(self.topLevelItemCount()):
             item = self.topLevelItem(i)
+            if item is None:
+                continue
             for child in self._iter_items(item):
                 data = child.data(0, Qt.ItemDataRole.UserRole)
                 if data and data.get("type") == "connection" and data.get("id") == conn_id:
@@ -1585,9 +1568,7 @@ class ObjectBrowser(QTreeWidget):
             content = f.read()
         if not content.strip():
             return
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
+        from open_navicat.ui.async_runner import run_sync
 
         connector = connection_pool.get(conn_id)
         if not connector:
@@ -1610,8 +1591,8 @@ class ObjectBrowser(QTreeWidget):
             progress.setValue(i)
             try:
                 if database:
-                    pool_loop.run_until_complete(connector.execute(f"USE `{database}`"))
-                pool_loop.run_until_complete(connector.execute(stmt))
+                    run_sync(connector.execute(f"USE `{database}`"))
+                run_sync(connector.execute(stmt))
             except Exception as e:
                 errors.append(f"{t('browser.statement_number', n=i + 1)}: {e}")
         progress.setValue(len(statements))
@@ -1849,15 +1830,13 @@ class ObjectBrowser(QTreeWidget):
         if dlg.clickedButton() != btn_truncate:
             return
 
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
         from open_navicat.dal.connection_pool import connection_pool
+        from open_navicat.ui.async_runner import run_sync
 
         connector = connection_pool.get(data["connection_id"])
         if connector:
             engine = self._engine_of(data["connection_id"])
-            pool_loop.run_until_complete(
+            run_sync(
                 connector.execute(
                     f"TRUNCATE TABLE {quote_qualified(data['name'], engine, data['database'])}"
                 )
@@ -1891,17 +1870,13 @@ class ObjectBrowser(QTreeWidget):
         if dlg.clickedButton() != btn_empty:
             return
 
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
         from open_navicat.dal.connection_pool import connection_pool
+        from open_navicat.ui.async_runner import run_sync
 
         connector = connection_pool.get(data["connection_id"])
         if connector:
             try:
-                pool_loop.run_until_complete(
-                    connector.execute(f"DELETE FROM `{data['database']}`.`{data['name']}`")
-                )
+                run_sync(connector.execute(f"DELETE FROM `{data['database']}`.`{data['name']}`"))
                 QMessageBox.information(
                     self.window(),
                     t("common.success"),
@@ -1937,17 +1912,13 @@ class ObjectBrowser(QTreeWidget):
         if dlg.clickedButton() != btn_empty:
             return
 
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
         from open_navicat.dal.connection_pool import connection_pool
+        from open_navicat.ui.async_runner import run_sync
 
         connector = connection_pool.get(conn_id)
         if connector:
             try:
-                pool_loop.run_until_complete(
-                    connector.execute(f"DELETE FROM `{db_name}`.`{table_name}`")
-                )
+                run_sync(connector.execute(f"DELETE FROM `{db_name}`.`{table_name}`"))
                 QMessageBox.information(
                     self.window(), t("common.success"), t("browser.empty_success", name=table_name)
                 )
@@ -1992,20 +1963,16 @@ class ObjectBrowser(QTreeWidget):
             return
 
         fk_mode = fk_combo.currentIndex()
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
         from open_navicat.dal.connection_pool import connection_pool
+        from open_navicat.ui.async_runner import run_sync
 
         connector = connection_pool.get(data["connection_id"])
         if connector:
             if fk_mode == 2:
-                pool_loop.run_until_complete(connector.execute("SET FOREIGN_KEY_CHECKS = 0"))
-            pool_loop.run_until_complete(
-                connector.execute(f"DROP TABLE `{data['database']}`.`{data['name']}`")
-            )
+                run_sync(connector.execute("SET FOREIGN_KEY_CHECKS = 0"))
+            run_sync(connector.execute(f"DROP TABLE `{data['database']}`.`{data['name']}`"))
             if fk_mode == 2:
-                pool_loop.run_until_complete(connector.execute("SET FOREIGN_KEY_CHECKS = 1"))
+                run_sync(connector.execute("SET FOREIGN_KEY_CHECKS = 1"))
             parent = item.parent()
             if parent:
                 parent.removeChild(item)
@@ -2091,9 +2058,7 @@ class ObjectBrowser(QTreeWidget):
         )
         return text if ok else None
 
-    def import_connections(
-        self, fmt: str = "auto", path: str = "", passphrase: str = ""
-    ) -> int:
+    def import_connections(self, fmt: str = "auto", path: str = "", passphrase: str = "") -> int:
         """Import connections from one export file and refresh the tree.
 
         Returns how many profiles were saved.  Structured ``ValueError``s from
@@ -2214,6 +2179,7 @@ class ObjectBrowser(QTreeWidget):
                 "ssh_password": info.ssh_password,
                 "ssh_key_file": info.ssh_key_file,
                 "use_ssl": info.use_ssl,
+                "ssl_mode": info.ssl_mode,
                 "ssl_ca": info.ssl_ca,
                 "ssl_cert": info.ssl_cert,
                 "ssl_key": info.ssl_key,
@@ -2238,11 +2204,9 @@ class ObjectBrowser(QTreeWidget):
             data = item.data(0, Qt.ItemDataRole.UserRole)
             connector = connection_pool.get(data["connection_id"])
             if connector:
-                from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
+                from open_navicat.ui.async_runner import run_sync
 
-                pool_loop = _pool_loop_getter()
-
-                pool_loop.run_until_complete(connector.execute(f"CREATE DATABASE `{name.strip()}`"))
+                run_sync(connector.execute(f"CREATE DATABASE `{name.strip()}`"))
                 self._refresh_connection(item.parent() if item.parent() else item)
 
     def _drop_database(self, item: QTreeWidgetItem) -> None:
@@ -2258,11 +2222,9 @@ class ObjectBrowser(QTreeWidget):
         if reply == QMessageBox.StandardButton.Yes:
             connector = connection_pool.get(data["connection_id"])
             if connector:
-                from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
+                from open_navicat.ui.async_runner import run_sync
 
-                pool_loop = _pool_loop_getter()
-
-                pool_loop.run_until_complete(connector.execute(f"DROP DATABASE `{data['name']}`"))
+                run_sync(connector.execute(f"DROP DATABASE `{data['name']}`"))
                 parent = item.parent()
                 if parent:
                     parent.removeChild(item)
@@ -2292,12 +2254,10 @@ class ObjectBrowser(QTreeWidget):
         if ok and name:
             connector = connection_pool.get(data["connection_id"])
             if connector:
-                from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-                pool_loop = _pool_loop_getter()
+                from open_navicat.ui.async_runner import run_sync
 
                 try:
-                    pool_loop.run_until_complete(
+                    run_sync(
                         connector.execute(
                             f"CREATE TABLE `{data['database']}`.`{name.strip()}` LIKE `{data['database']}`.`{data['name']}`"
                         )
@@ -2315,13 +2275,11 @@ class ObjectBrowser(QTreeWidget):
         if ok and new_name and new_name != data["name"]:
             connector = connection_pool.get(data["connection_id"])
             if connector:
-                from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-                pool_loop = _pool_loop_getter()
+                from open_navicat.ui.async_runner import run_sync
 
                 try:
                     engine = self._engine_of(data["connection_id"])
-                    pool_loop.run_until_complete(
+                    run_sync(
                         connector.execute(
                             _rename_table_sql(
                                 engine,
@@ -2370,9 +2328,7 @@ class ObjectBrowser(QTreeWidget):
             return
         from PySide6.QtWidgets import QDialog, QHBoxLayout, QLineEdit, QTextEdit, QVBoxLayout
 
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
+        from open_navicat.ui.async_runner import run_sync
 
         dlg = QDialog(self.window())
         dlg.setWindowTitle(t("browser.permissions_title"))
@@ -2400,9 +2356,7 @@ class ObjectBrowser(QTreeWidget):
             if not connector:
                 return
             try:
-                result = pool_loop.run_until_complete(
-                    connector.execute("SHOW GRANTS FOR CURRENT_USER")
-                )
+                result = run_sync(connector.execute("SHOW GRANTS FOR CURRENT_USER"))
                 text_area.setText("\n".join(str(r[0]) for r in (result.rows or [])))
             except Exception as e:
                 text_area.setText(str(e))
@@ -2412,7 +2366,7 @@ class ObjectBrowser(QTreeWidget):
             if not sql or not connector:
                 return
             try:
-                pool_loop.run_until_complete(connector.execute(sql))
+                run_sync(connector.execute(sql))
                 QMessageBox.information(dlg, t("common.success"), t("browser.permissions_executed"))
                 refresh()
             except Exception as e:
@@ -2541,27 +2495,21 @@ class ObjectBrowser(QTreeWidget):
         if reply == QMessageBox.StandardButton.Yes:
             connector = connection_pool.get(data["connection_id"])
             if connector:
-                from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
+                from open_navicat.ui.async_runner import run_sync
 
-                pool_loop = _pool_loop_getter()
-
-                pool_loop.run_until_complete(
+                run_sync(
                     connector.execute(f"DROP VIEW IF EXISTS `{data['database']}`.`{data['name']}`")
                 )
                 parent = item.parent()
                 if parent:
                     parent.removeChild(item)
 
-    def _loop(self):
-        """The pool's asyncio loop — never the possibly-None module global."""
-        from open_navicat.dal.connection_pool import _get_loop
-
-        return _get_loop()
-
     def _engine_of(self, conn_id: str) -> str:
         """Engine slug of a pooled connection (mysql when unknown)."""
         connector = connection_pool.get(conn_id)
-        info = getattr(connector, "_info", None)
+        # ``info`` is the public accessor on BaseConnector; ``_info`` keeps
+        # duck-typed connectors (and older fakes) working.
+        info = getattr(connector, "info", None) or getattr(connector, "_info", None)
         return getattr(info, "engine", "") or "mysql"
 
     def _open_function(self, item: QTreeWidgetItem) -> None:
@@ -2618,8 +2566,7 @@ class ObjectBrowser(QTreeWidget):
                 sql = f"SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = {lit};\n"
             elif engine == "sqlite":
                 sql = (
-                    "SELECT sql FROM sqlite_master\n"
-                    f"WHERE type = 'trigger' AND name = {lit};\n"
+                    "SELECT sql FROM sqlite_master\n" f"WHERE type = 'trigger' AND name = {lit};\n"
                 )
             elif engine == "sqlserver":
                 sql = (
@@ -2661,8 +2608,10 @@ class ObjectBrowser(QTreeWidget):
         engine = self._engine_of(data["connection_id"])
         name = data["name"].split(" (")[0]  # strip the type suffix list_routines adds
         sql = f"DROP {kind.upper()} IF EXISTS {quote_qualified(name, engine, data['database'])}"
+        from open_navicat.ui.async_runner import run_sync
+
         try:
-            self._loop().run_until_complete(connector.execute(sql))
+            run_sync(connector.execute(sql))
         except Exception as exc:  # noqa: BLE001 - surface the database's own error
             QMessageBox.warning(self.window(), t("common.error"), str(exc))
             return
@@ -2720,8 +2669,10 @@ class ObjectBrowser(QTreeWidget):
                 t("browser.definition_unsupported", kind="trigger", engine=engine),
             )
             return
+        from open_navicat.ui.async_runner import run_sync
+
         try:
-            self._loop().run_until_complete(connector.execute(sql))
+            run_sync(connector.execute(sql))
         except Exception as exc:  # noqa: BLE001 - surface the database's own error
             QMessageBox.warning(self.window(), t("common.error"), str(exc))
             return
@@ -2772,8 +2723,10 @@ class ObjectBrowser(QTreeWidget):
                 t("browser.maintenance_unsupported", operation=op, engine=engine),
             )
             return
+        from open_navicat.ui.async_runner import run_sync
+
         try:
-            self._loop().run_until_complete(connector.execute(sql))
+            run_sync(connector.execute(sql))
             QMessageBox.information(
                 self.window(),
                 t("common.success"),
@@ -2825,10 +2778,8 @@ class ObjectBrowser(QTreeWidget):
         if not ok or not target_db:
             return
 
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
         from open_navicat.dal.connection_pool import connection_pool
+        from open_navicat.ui.async_runner import run_sync
 
         connector = connection_pool.get(conn_id)
         if not connector:
@@ -2837,7 +2788,7 @@ class ObjectBrowser(QTreeWidget):
         try:
             if obj_type == "table":
                 sql = f"CREATE TABLE `{target_db}`.`{name}` LIKE `{database}`.`{name}`"
-                pool_loop.run_until_complete(connector.execute(sql))
+                run_sync(connector.execute(sql))
                 QMessageBox.information(
                     self.window(),
                     t("common.success"),
@@ -2845,7 +2796,7 @@ class ObjectBrowser(QTreeWidget):
                 )
             elif obj_type == "view":
                 sql = f"CREATE VIEW `{target_db}`.`{name}` AS SELECT * FROM `{database}`.`{name}`"
-                pool_loop.run_until_complete(connector.execute(sql))
+                run_sync(connector.execute(sql))
                 QMessageBox.information(
                     self.window(),
                     t("common.success"),
@@ -2859,16 +2810,14 @@ class ObjectBrowser(QTreeWidget):
             QMessageBox.warning(self.window(), t("browser.copy_failed"), str(e))
 
     def _get_databases(self, conn_id: str) -> list[str]:
-        from open_navicat.dal.connection_pool import _get_loop as _pool_loop_getter
-
-        pool_loop = _pool_loop_getter()
         from open_navicat.dal.connection_pool import connection_pool
+        from open_navicat.ui.async_runner import run_sync
 
         connector = connection_pool.get(conn_id)
         if not connector:
             return []
         try:
-            dbs = pool_loop.run_until_complete(connector.list_databases())
+            dbs = run_sync(connector.list_databases())
             return [d.name for d in dbs]
         except Exception as e:
             logger.warning("Failed to list databases: %s", e)
@@ -2959,7 +2908,9 @@ class ObjectBrowser(QTreeWidget):
         """Sort top-level items by the given UserRole data key."""
         items = []
         for i in range(self.topLevelItemCount()):
-            items.append(self.topLevelItem(i))
+            top_item = self.topLevelItem(i)
+            if top_item is not None:
+                items.append(top_item)
         items.sort(key=lambda it: (it.data(0, Qt.ItemDataRole.UserRole) or {}).get(key, "") or "")
         for idx, it in enumerate(items):
             parent = it.parent()

@@ -6,8 +6,6 @@ import typer
 from rich.console import Console
 from rich.syntax import Syntax
 
-from open_navicat.utils.sql_dialect import optimize_sql, translate_sql
-
 sql_app = typer.Typer(help="SQL utilities: dialect translation & optimization")
 console = Console()
 
@@ -16,12 +14,18 @@ console = Console()
 def sql_translate(
     sql: str = typer.Argument(..., help="SQL statement to translate"),
     source: str = typer.Option("mysql", "--from", "-f", help="Source dialect (mysql, postgresql)"),
-    target: str = typer.Option("postgresql", "--to", "-t", help="Target dialect (mysql, postgresql)"),
+    target: str = typer.Option(
+        "postgresql", "--to", "-t", help="Target dialect (mysql, postgresql)"
+    ),
 ) -> None:
     """Translate SQL between MySQL and PostgreSQL dialects."""
+    from open_navicat.utils.sql_dialect import translate_sql
+
     result = translate_sql(sql, source, target)
     if result == sql:
-        console.print("[yellow]Translation returned unchanged — dialect may already match or parsing failed.[/yellow]")
+        console.print(
+            "[yellow]Translation returned unchanged — dialect may already match or parsing failed.[/yellow]"
+        )
     console.print(Syntax(result, "sql", theme="monokai", word_wrap=True))
 
 
@@ -31,6 +35,8 @@ def sql_optimize(
     dialect: str = typer.Option("mysql", "--dialect", "-d", help="Database dialect"),
 ) -> None:
     """Optimize SQL using AST-level transformations."""
+    from open_navicat.utils.sql_dialect import optimize_sql
+
     result = optimize_sql(sql, dialect)
     if result == sql:
         console.print("[yellow]Optimization returned unchanged.[/yellow]")
