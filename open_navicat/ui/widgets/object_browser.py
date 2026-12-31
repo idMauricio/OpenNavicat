@@ -181,9 +181,6 @@ class ObjectBrowser(QTreeWidget):
         self._refresh_shortcut = QShortcut(QKeySequence("F5"), self)
         self._refresh_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._refresh_shortcut.activated.connect(self._refresh_selected)
-        self._find_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
-        self._find_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self._find_shortcut.activated.connect(self._focus_connection_filter)
         # Reserve space at top for the search bar and the export menu button.
         self.setContentsMargins(0, 26, 0, 0)
         self._search_bar.setGeometry(2, 2, self.width() - 4, 22)
