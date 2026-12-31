@@ -10,6 +10,8 @@ from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QDockWidget,
+    QPlainTextEdit,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -140,6 +142,7 @@ class MainWindow(QMainWindow):
         # Sidebar panel (tabbed: Browser / Favorites)
         sidebar_panel = QWidget(body)
         sidebar_panel.setObjectName("sidebarPanel")
+        self._sidebar_panel = sidebar_panel
         sidebar_panel.setMinimumWidth(225)
         sidebar_panel.setMaximumWidth(460)
         sidebar_layout = QVBoxLayout(sidebar_panel)
@@ -175,6 +178,9 @@ class MainWindow(QMainWindow):
         self._object_browser.setObjectName("objectBrowser")
         self._sidebar_stack.addWidget(self._object_browser)
         self._connect_browser_menu_actions()
+        self._object_browser.currentItemChanged.connect(
+            self._update_information_pane
+        )
 
         # Page 1: Favorites panel
         self._favorites_panel = self._create_favorites_panel()
@@ -240,6 +246,52 @@ class MainWindow(QMainWindow):
         splitter.splitterMoved.connect(self._save_workspace_splitter)
 
         main_layout.addWidget(body, 1)
+
+        # A real, context-sensitive Information Pane. Previously the View menu
+        # accidentally hid the status bar instead of showing object details.
+        self._info_dock = QDockWidget(t("menu.view.info_pane"), self)
+        self._info_dock.setObjectName("objectInformationDock")
+        self._info_dock.setAllowedAreas(
+            Qt.DockWidgetArea.LeftDockWidgetArea
+            | Qt.DockWidgetArea.RightDockWidgetArea
+        )
+        self._info_dock.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetMovable
+            | QDockWidget.DockWidgetFeature.DockWidgetClosable
+            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+        )
+        self._info_content = QPlainTextEdit(self._info_dock)
+        self._info_content.setReadOnly(True)
+        self._info_content.setPlainText(t("info.select_object"))
+        self._info_dock.setWidget(self._info_content)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._info_dock)
+        self._info_dock.hide()
+        self._info_dock.visibilityChanged.connect(self._sync_info_visibility)
+
+    def _update_information_pane(self, current, _previous=None) -> None:
+        """Show safe metadata from the selected tree object, not credentials."""
+        if not hasattr(self, "_info_content"):
+            return
+        if current is None:
+            self._info_content.setPlainText(t("info.select_object"))
+            return
+        data = current.data(0, Qt.ItemDataRole.UserRole)
+        info = data if isinstance(data, dict) else {}
+        lines = [current.text(0)]
+        for key, label in [
+            ("type", "info.type"),
+            ("database", "info.database"),
+            ("connection_id", "info.connection"),
+            ("engine", "info.engine"),
+        ]:
+            value = info.get(key)
+            if value:
+                lines.append(f"{t(label)}: {value}")
+        self._info_content.setPlainText("\n".join(lines))
+
+    def _sync_info_visibility(self, visible: bool) -> None:
+        if hasattr(self, "_act_info"):
+            self._act_info.setChecked(visible)
 
     def _save_workspace_splitter(self, _position: int, _index: int) -> None:
         """Remember pane widths after the user resizes the workspace."""
@@ -406,11 +458,19 @@ class MainWindow(QMainWindow):
         view_menu = menubar.addMenu(t("menu.view"))
         act_nav = QAction(t("menu.view.nav_pane"), self)
         act_nav.setCheckable(True)
-        act_nav.setChecked(True)
+        act_nav.setChecked(
+            getattr(self, "_sidebar_panel", None) is None
+            or self._sidebar_panel.isVisible()
+        )
+        self._act_nav = act_nav
         act_nav.triggered.connect(self._toggle_nav_pane)
         view_menu.addAction(act_nav)
         act_info = QAction(t("menu.view.info_pane"), self)
         act_info.setCheckable(True)
+        self._act_info = act_info
+        act_info.setChecked(
+            hasattr(self, "_info_dock") and self._info_dock.isVisible()
+        )
         act_info.triggered.connect(self._toggle_info_pane)
         view_menu.addAction(act_info)
         view_menu.addSeparator()
@@ -1237,17 +1297,39 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _toggle_nav_pane(self) -> None:
-        self._object_browser.setVisible(not self._object_browser.isVisible())
+        """Toggle the full navigation panel, not just the tree inside it."""
+        self._sidebar_panel.setVisible(not self._sidebar_panel.isVisible())
+        if hasattr(self, "_act_nav"):
+            self._act_nav.setChecked(self._sidebar_panel.isVisible())
 
     @Slot()
     def _toggle_info_pane(self) -> None:
-        self._status.setVisible(not self._status.isVisible())
+        """Show or hide the dockable object-information panel."""
+        self._info_dock.setVisible(not self._info_dock.isVisible())
 
     @Slot()
     def _toggle_focus_mode(self) -> None:
-        hidden = self._object_browser.isHidden()
-        self._object_browser.setVisible(hidden)
-        self._ai_copilot.setVisible(hidden)
+        """Hide surrounding panes while retaining the user's prior layout."""
+        if not getattr(self, "_focus_mode_active", False):
+            self._focus_previous_panes = (
+                self._sidebar_panel.isVisible(),
+                self._info_dock.isVisible(),
+                self._ai_copilot.is_open,
+            )
+            self._sidebar_panel.hide()
+            self._info_dock.hide()
+            if self._ai_copilot.is_open:
+                self._ai_copilot.close_panel()
+            self._focus_mode_active = True
+        else:
+            nav, info, ai = self._focus_previous_panes
+            self._sidebar_panel.setVisible(nav)
+            self._info_dock.setVisible(info)
+            if ai and not self._ai_copilot.is_open:
+                self._ai_copilot.open_panel()
+            self._focus_mode_active = False
+        if hasattr(self, "_act_nav"):
+            self._act_nav.setChecked(self._sidebar_panel.isVisible())
 
     @Slot()
     def _toggle_full_screen(self) -> None:
