@@ -1972,5 +1972,9 @@
   "user_manager.msg.created": "User '{user}'@'{host}' created",
   "user_manager.msg.privileges_updated": "Privileges updated",
   "user_manager.status.load_failed": "Load failed: {error}",
-  "user_manager.status.total_users": "{count} user(s)"
+  "user_manager.status.total_users": "{count} user(s)",
+  "home.subtitle": "Database workspace · Connect, explore and query",
+  "home.connections": "Saved connections",
+  "home.open_hint": "Double-click a connection to open it in the navigator.",
+  "home.empty_hint": "No saved connections. Create a connection or import an existing profile."
 }
