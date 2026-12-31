@@ -17,6 +17,8 @@ As páginas indicadas são as páginas impressas do manual, não necessariamente
 | Área | Descrição | Referência do guia |
 | --- | --- | --- |
 | Janela principal | Painéis de navegação/editor/IA redimensionáveis e persistentes | Cap. 2, pp. 27–29 |
+| Painel de informações | Dock ajustável com metadados do objeto selecionado; opção Exibir → Informações agora funciona | Cap. 2, pp. 28–29 |
+| Modo de foco | Oculta/restaura navegação, informações e IA sem perder a disposição anterior | Cap. 2 / 23 |
 | Abas | Abas de documento com botões de rolagem e título completo como dica | Cap. 2, pp. 27–29 |
 | Menu Ferramentas | Submenus de transferência, sincronização, modelagem e administração | Cap. 2 e 14 |
 | Barra principal | Ações frequentes visíveis; secundárias sob Mais ferramentas | Cap. 2, p. 27 |
@@ -54,6 +56,9 @@ As páginas indicadas são as páginas impressas do manual, não necessariamente
 - [ ] Arrastar divisores de navegação, workspace e editor SQL; reiniciar e verificar persistência.
 - [ ] Abrir múltiplas abas e conferir rolagem e dicas de títulos.
 - [ ] Verificar menu Ferramentas e barra Mais ferramentas sem perder ações.
+- [ ] Alternar Exibir → Painel de informações e conferir metadados ao selecionar tabelas e bancos.
+- [ ] Ativar F11, conferir modo de foco e retorno do estado anterior dos painéis.
+- [ ] Confirmar que Ctrl+Q abre consulta (não fecha o aplicativo).
 - [ ] Testar editor de dados com a base `loja_teste`, incluindo atualização, filtro, desfazer, edição e menu avançado.
 - [ ] Conferir SQL em SELECT e DML; os comandos de escrita devem manter confirmação de segurança.
 - [ ] Conferir novo designer de tabela: campo novo, edição, ALTER no painel inferior e cópia de DDL.
