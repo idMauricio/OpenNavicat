@@ -6,7 +6,7 @@ import logging
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -621,6 +621,23 @@ class TableViewerWidget(QWidget):
         toolbar_scroll.setWidget(toolbar)
         toolbar_scroll.setFixedHeight(toolbar.sizeHint().height() + 19)
         layout.addWidget(toolbar_scroll)
+
+        # Familiar record editing shortcuts, scoped to the active table tab.
+        # Delete is deliberately Ctrl+Delete so a plain Delete still edits
+        # cell contents; destructive operations retain their confirmation.
+        shortcuts = [
+            ("F5", self._load_page),
+            ("Insert", self._add_row),
+            ("Ctrl+Delete", self._delete_selected),
+            ("Ctrl+S", self._commit_batch),
+            ("Ctrl+R", self._apply_filter),
+        ]
+        self._table_shortcuts = []
+        for key, callback in shortcuts:
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(callback)
+            self._table_shortcuts.append(shortcut)
 
         # -- Stacked widget: table grid (0) + form view (1) --
         self._view_stack = QStackedWidget(self)
