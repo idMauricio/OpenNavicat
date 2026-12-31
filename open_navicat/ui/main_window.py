@@ -18,6 +18,9 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QStackedWidget,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
     QStatusBar,
     QTabWidget,
     QVBoxLayout,
@@ -124,12 +127,18 @@ class MainWindow(QMainWindow):
         body_layout = QHBoxLayout(body)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
+        # Resizable navigation / workspace / optional AI panels, matching the
+        # familiar three-pane database-manager workspace.
+        splitter = QSplitter(Qt.Orientation.Horizontal, body)
+        splitter.setObjectName("workspaceSplitter")
+        splitter.setHandleWidth(5)
+        body_layout.addWidget(splitter)
 
         # Sidebar panel (tabbed: Browser / Favorites)
         sidebar_panel = QWidget(body)
         sidebar_panel.setObjectName("sidebarPanel")
-        sidebar_panel.setMinimumWidth(200)
-        sidebar_panel.setMaximumWidth(400)
+        sidebar_panel.setMinimumWidth(225)
+        sidebar_panel.setMaximumWidth(460)
         sidebar_layout = QVBoxLayout(sidebar_panel)
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
         sidebar_layout.setSpacing(0)
@@ -169,7 +178,7 @@ class MainWindow(QMainWindow):
         self._sidebar_stack.addWidget(self._favorites_panel)
 
         sidebar_layout.addWidget(self._sidebar_stack, 1)
-        body_layout.addWidget(sidebar_panel)
+        splitter.addWidget(sidebar_panel)
 
         # Main content area
         content = QWidget(body)
@@ -200,13 +209,17 @@ class MainWindow(QMainWindow):
         self._status.showMessage(t("status.ready"))
         content_layout.addWidget(self._status)
 
-        body_layout.addWidget(content, 1)
+        splitter.addWidget(content)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
 
         # AI Copilot sidebar (right)
         self._ai_copilot = AICopilotSidebar(body)
         self._ai_copilot.setObjectName("aiCopilotSidebar")
         self._ai_copilot.sql_generated.connect(self._on_ai_sql_generated)
-        body_layout.addWidget(self._ai_copilot)
+        splitter.addWidget(self._ai_copilot)
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([280, 900, 300])
 
         main_layout.addWidget(body, 1)
 
@@ -629,7 +642,19 @@ class MainWindow(QMainWindow):
             ai_btn.clicked.connect(self._ai_query)
             layout.addWidget(ai_btn)
 
-        return bar
+        # Keep long localized captions readable at narrow window sizes:
+        # horizontal scrolling is preferable to silently clipping actions.
+        bar.setMinimumWidth(bar.sizeHint().width())
+        scroll = QScrollArea(self)
+        scroll.setObjectName("toolbarScrollArea")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setWidgetResizable(False)
+        scroll.setWidget(bar)
+        scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        scroll.setFixedHeight(bar.sizeHint().height() + 19)
+        return scroll
 
     # ---- slots ----
 
