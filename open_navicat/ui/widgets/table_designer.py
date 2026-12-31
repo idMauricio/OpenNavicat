@@ -9,12 +9,16 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QHBoxLayout,
+    QMenu,
+    QSplitter,
+    QToolButton,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
     QStyledItemDelegate,
     QTableWidget,
+    QHeaderView,
     QTableWidgetItem,
     QTabWidget,
     QTextEdit,
@@ -156,6 +160,12 @@ class TableDesignerWidget(QWidget):
             ]
         )
         self._col_table.horizontalHeader().setStretchLastSection(True)
+        self._col_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Interactive
+        )
+        for col, width in enumerate([48, 185, 130, 90, 85, 90, 100, 145]):
+            self._col_table.setColumnWidth(col, width)
+        self._col_table.setAlternatingRowColors(True)
         self._col_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._col_table.setEditTriggers(
             QAbstractItemView.EditTrigger.DoubleClicked
@@ -170,20 +180,27 @@ class TableDesignerWidget(QWidget):
         btn_row = QWidget(col_widget)
         br_layout = QHBoxLayout(btn_row)
         br_layout.setContentsMargins(0, 4, 0, 4)
-        for text, cb in [
+        for label, callback in [
             (t("table_designer.add_field"), self._col_add),
-            ("📌 " + t("design_table.insert_field"), self._col_insert),
+            (t("design_table.insert_field"), self._col_insert),
             (t("table_designer.delete_field"), self._col_remove),
-            ("🔑 " + t("design_table.primary_key"), self._col_toggle_pk),
-            (t("table_designer.move_up"), self._col_up),
-            (t("table_designer.move_down"), self._col_down),
+            (t("design_table.primary_key"), self._col_toggle_pk),
         ]:
-            btn = QPushButton(text, btn_row)
-            btn.clicked.connect(cb)
-            br_layout.addWidget(btn)
+            button = QPushButton(label, btn_row)
+            button.clicked.connect(callback)
+            br_layout.addWidget(button)
         br_layout.addStretch()
-        btn_sql_preview = QPushButton("📝 " + t("design_table.sql_preview"), btn_row)
-        btn_sql_preview.setObjectName("primaryBtn")
+
+        more_fields = QToolButton(btn_row)
+        more_fields.setText(t("table_designer.more_field_actions"))
+        more_fields.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        fields_menu = QMenu(more_fields)
+        fields_menu.addAction(t("table_designer.move_up"), self._col_up)
+        fields_menu.addAction(t("table_designer.move_down"), self._col_down)
+        more_fields.setMenu(fields_menu)
+        br_layout.addWidget(more_fields)
+
+        btn_sql_preview = QPushButton(t("design_table.sql_preview"), btn_row)
         btn_sql_preview.clicked.connect(self._show_sql_preview)
         br_layout.addWidget(btn_sql_preview)
         col_layout.addWidget(btn_row)
@@ -327,9 +344,17 @@ class TableDesignerWidget(QWidget):
         self._ddl_preview.setReadOnly(True)
         self._ddl_preview.setObjectName("monospaceText")
         ddl_layout.addWidget(self._ddl_preview)
-        tabs.addTab(ddl_widget, t("table_designer.ddl_preview"))
-
-        layout.addWidget(tabs, 1)
+        # Live DDL is a permanent, adjustable lower pane, not a hidden tab.
+        # Users can review ALTER statements while modifying fields or indexes.
+        self._designer_splitter = QSplitter(Qt.Orientation.Vertical, self)
+        self._designer_splitter.setChildrenCollapsible(False)
+        self._designer_splitter.setHandleWidth(6)
+        self._designer_splitter.addWidget(tabs)
+        self._designer_splitter.addWidget(ddl_widget)
+        self._designer_splitter.setStretchFactor(0, 3)
+        self._designer_splitter.setStretchFactor(1, 1)
+        self._designer_splitter.setSizes([610, 210])
+        layout.addWidget(self._designer_splitter, 1)
 
     def _load_schema(self) -> None:
         info = metadata_service.get_table_info(self._connection_id, self._database, self._table)
@@ -507,7 +532,9 @@ class TableDesignerWidget(QWidget):
 
     def _show_sql_preview(self) -> None:
         self._update_preview()
-        self._tabs.setCurrentIndex(self._tabs.count() - 1)
+        # Make the DDL panel large enough to inspect without hiding the fields.
+        self._designer_splitter.setSizes([380, 370])
+        self._ddl_preview.setFocus()
 
     def _save(self) -> None:
         """Execute ALTER TABLE to save changes to the database."""
