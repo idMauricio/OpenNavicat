@@ -1153,6 +1153,15 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _find_replace(self) -> None:
+        # Ctrl+F is context-sensitive: find connections when the navigation
+        # tree owns the focus, otherwise find inside the active document.
+        focused = QApplication.focusWidget()
+        if focused is not None and (
+            focused is self._object_browser
+            or self._object_browser.isAncestorOf(focused)
+        ):
+            self._object_browser._focus_connection_filter()
+            return
         w = self._workspace.currentWidget()
         if hasattr(w, "show_find_replace"):
             w.show_find_replace()
