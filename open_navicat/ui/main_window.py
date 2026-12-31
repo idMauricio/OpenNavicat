@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import webbrowser as _wb
 
-from PySide6.QtCore import Qt, Slot, QSettings
+from PySide6.QtCore import Qt, Slot, QSettings, QSize
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -24,6 +24,8 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStatusBar,
+    QStyle,
+    QListWidgetItem,
     QTabWidget,
     QToolButton,
     QVBoxLayout,
@@ -209,7 +211,14 @@ class MainWindow(QMainWindow):
         self._workspace.tabBarDoubleClicked.connect(self._rename_tab)
         self._workspace.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._workspace.tabBar().customContextMenuRequested.connect(self._tab_context_menu)
-        content_layout.addWidget(self._workspace, 1)
+        self._document_stack = QStackedWidget(content)
+        self._home = self._create_home_page()
+        self._document_stack.addWidget(self._home)
+        self._document_stack.addWidget(self._workspace)
+        content_layout.addWidget(self._document_stack, 1)
+        self._object_browser.model().rowsInserted.connect(self._refresh_home_connections)
+        self._object_browser.model().rowsRemoved.connect(self._refresh_home_connections)
+        self._refresh_home_connections()
 
         # CLI Command panel (bottom, collapsible)
         self._command_panel = CommandPanel(content)
@@ -301,7 +310,77 @@ class MainWindow(QMainWindow):
                 "ui/workspace_splitter", sizes
             )
 
+    def _create_home_page(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(32, 28, 32, 24)
+        layout.setSpacing(16)
+        title = QLabel("OpenNavicat", page)
+        font = title.font()
+        font.setPointSize(24)
+        font.setBold(True)
+        title.setFont(font)
+        layout.addWidget(title)
+        layout.addWidget(QLabel(t("home.subtitle"), page))
+        actions = QHBoxLayout()
+        for key, callback, icon in [
+            ("menu.file.new_connection", self._new_connection, QStyle.StandardPixmap.SP_DriveNetIcon),
+            ("menu.file.import", self._show_import_wizard, QStyle.StandardPixmap.SP_DialogOpenButton),
+            ("menu.file.settings", self._show_settings, QStyle.StandardPixmap.SP_FileDialogDetailedView),
+        ]:
+            button = QToolButton(page)
+            button.setText(t(key))
+            button.setIcon(self.style().standardIcon(icon))
+            button.setIconSize(QSize(32, 32))
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setMinimumSize(145, 85)
+            button.clicked.connect(callback)
+            actions.addWidget(button)
+        actions.addStretch()
+        layout.addLayout(actions)
+        heading = QLabel(t("home.connections"), page)
+        heading.setStyleSheet("font-size: 16px; font-weight: bold;")
+        layout.addWidget(heading)
+        self._home_connections = QListWidget(page)
+        self._home_connections.setIconSize(QSize(24, 24))
+        self._home_connections.setAlternatingRowColors(True)
+        self._home_connections.itemDoubleClicked.connect(self._open_home_connection)
+        layout.addWidget(self._home_connections, 1)
+        self._home_hint = QLabel(page)
+        self._home_hint.setWordWrap(True)
+        layout.addWidget(self._home_hint)
+        return page
+
+    def _refresh_home_connections(self, *_args) -> None:
+        from open_navicat.dal.local_config import local_db
+        self._home_connections.clear()
+        for conn in local_db.list_connections():
+            item = QListWidgetItem(self.style().standardIcon(
+                QStyle.StandardPixmap.SP_DriveNetIcon), conn.display_name)
+            item.setData(Qt.ItemDataRole.UserRole, conn.id)
+            self._home_connections.addItem(item)
+        self._home_hint.setText(t("home.open_hint" if self._home_connections.count()
+                                  else "home.empty_hint"))
+
+    def _open_home_connection(self, item) -> None:
+        conn_id = item.data(Qt.ItemDataRole.UserRole)
+        from PySide6.QtWidgets import QTreeWidgetItemIterator
+        iterator = QTreeWidgetItemIterator(self._object_browser)
+        while iterator.value():
+            node = iterator.value()
+            data = node.data(0, Qt.ItemDataRole.UserRole) or {}
+            if data.get("type") == "connection" and data.get("id") == conn_id:
+                self._switch_sidebar_tab("browser")
+                self._object_browser.setCurrentItem(node)
+                self._object_browser._expand_connection(node)
+                return
+            iterator += 1
+
     def _update_workspace_status(self, index: int) -> None:
+        if hasattr(self, "_document_stack"):
+            self._document_stack.setCurrentIndex(1 if index >= 0 else 0)
+        if not hasattr(self, "_status"):
+            return
         """Show the active document name without clipping its tab title."""
         if index >= 0:
             title = self._workspace.tabText(index)
@@ -319,7 +398,8 @@ class MainWindow(QMainWindow):
         self._main_layout.removeWidget(self._toolbar)
         self._toolbar.deleteLater()
         self._toolbar = self._create_toolbar()
-        self._main_layout.insertWidget(1, self._toolbar)
+        self._main_layout.insertWidget(0, self._toolbar)
+        self._connect_browser_menu_actions()
 
     def _create_favorites_panel(self) -> QWidget:
         """Create the favorites list panel for the sidebar."""
@@ -713,7 +793,17 @@ class MainWindow(QMainWindow):
                 sep.setObjectName("toolbarSep")
                 layout.addWidget(sep)
                 continue
-            btn = QPushButton(label, bar)
+            btn = QToolButton(bar)
+            icons = {self._new_connection: QStyle.StandardPixmap.SP_DriveNetIcon,
+                     self._new_query: QStyle.StandardPixmap.SP_FileIcon,
+                     self._run_query: QStyle.StandardPixmap.SP_MediaPlay,
+                     self._design_table: QStyle.StandardPixmap.SP_FileDialogDetailedView}
+            btn.setText(label)
+            btn.setIcon(self.style().standardIcon(icons[handler]))
+            btn.setIconSize(QSize(28, 28))
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            btn.setMinimumHeight(65)
+            btn.setAutoRaise(True)
             btn.setToolTip(label.replace("&", ""))
             if btn_type == "primary":
                 btn.setProperty("class", "primary")
@@ -758,7 +848,7 @@ class MainWindow(QMainWindow):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        scroll.setWidgetResizable(False)
+        scroll.setWidgetResizable(True)
         scroll.setWidget(bar)
         scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         scroll.setFixedHeight(bar.sizeHint().height() + 19)
@@ -1083,7 +1173,14 @@ class MainWindow(QMainWindow):
         from open_navicat.dal.connection_pool import connection_pool
 
         active = connection_pool.active_connections
-        return active[0] if active else None
+        item = self._object_browser.currentItem()
+        while item is not None:
+            data = item.data(0, Qt.ItemDataRole.UserRole) or {}
+            selected = data.get("connection_id") or (data.get("id") if data.get("type") == "connection" else None)
+            if selected:
+                return selected if selected in active else None
+            item = item.parent()
+        return active[0] if len(active) == 1 else None
 
     def _get_current_database(self) -> str:
         """Get the database name from the object browser's current selection."""
