@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from PySide6.QtCore import Qt, Slot
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -165,6 +165,8 @@ class ObjectBrowser(QTreeWidget):
         self.setHeaderHidden(True)
         self.setRootIsDecorated(True)
         self.setAnimated(True)
+        self.setUniformRowHeights(True)
+        self.setAlternatingRowColors(True)
         self.setIndentation(16)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
@@ -174,6 +176,14 @@ class ObjectBrowser(QTreeWidget):
 
         self._search_bar.setPlaceholderText(t("browser.search_connections"))
         self._search_bar.textChanged.connect(self._filter_connections)
+        # Navicat-style navigation shortcuts, scoped to this tree rather than
+        # shadowing the SQL editor's own Ctrl+F binding.
+        self._refresh_shortcut = QShortcut(QKeySequence("F5"), self)
+        self._refresh_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._refresh_shortcut.activated.connect(self._refresh_selected)
+        self._find_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
+        self._find_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._find_shortcut.activated.connect(self._focus_connection_filter)
         # Reserve space at top for the search bar and the export menu button.
         self.setContentsMargins(0, 26, 0, 0)
         self._search_bar.setGeometry(2, 2, self.width() - 4, 22)
@@ -235,6 +245,24 @@ class ObjectBrowser(QTreeWidget):
             button_width = min(self._io_button.sizeHint().width(), max(40, self.width() - 44)) + 4
         self._search_bar.setGeometry(2, 2, max(40, self.width() - button_width - 4), 22)
         self._position_io_menu()
+
+    def _focus_connection_filter(self) -> None:
+        """Make the connection filter quickly accessible by keyboard."""
+        self._search_bar.setFocus()
+        self._search_bar.selectAll()
+
+    def _refresh_selected(self) -> None:
+        """Refresh the selected database or its owning connection with F5."""
+        item = self.currentItem()
+        while item is not None:
+            data = item.data(0, Qt.ItemDataRole.UserRole) or {}
+            if data.get("type") == "database":
+                self._refresh_database(item)
+                return
+            if data.get("type") == "connection":
+                self._refresh_connection(item)
+                return
+            item = item.parent()
 
     # ---- public API ----
 
