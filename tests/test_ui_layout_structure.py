@@ -25,6 +25,8 @@ def _class_methods(relative_path: str, class_name: str) -> set[str]:
 def test_main_window_navigation_and_layout_contracts():
     methods = _class_methods("main_window.py", "MainWindow")
     assert {"_save_workspace_splitter", "_update_workspace_status",
+            "_update_information_pane", "_toggle_info_pane",
+            "_toggle_nav_pane", "_toggle_focus_mode",
             "_create_toolbar", "_setup_menubar"} <= methods
 
 
