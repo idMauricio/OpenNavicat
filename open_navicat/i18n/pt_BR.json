@@ -537,5 +537,11 @@
   "toolbar.more": "Mais ferramentas ▾",
   "toolbar.new_query": "Nova consulta",
   "toolbar.run": "Executar",
-  "toolbar.sync": "Sincronizar"
+  "toolbar.sync": "Sincronizar",
+  "home.subtitle": "Área de trabalho de bancos de dados · Conecte, explore e consulte",
+  "home.connections": "Conexões salvas",
+  "home.open_hint": "Clique duas vezes em uma conexão para abri-la na navegação.",
+  "home.empty_hint": "Nenhuma conexão salva. Crie uma conexão ou importe um perfil existente.",
+  "browser.io_menu": "Importar/Exportar",
+  "command_panel.title": "Terminal CLI"
 }
