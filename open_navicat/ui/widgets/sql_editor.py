@@ -773,13 +773,9 @@ class SQLEditorWidget(QWidget):
         sb_layout.addStretch()
         ed_layout.addWidget(snippet_bar)
 
-        # Ctrl+F shortcut for find
+        # Ctrl+F is routed by the main window, avoiding overlapping Qt
+        # shortcuts when the editor and navigation tree are both present.
         from PySide6.QtGui import QShortcut
-
-        self._find_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
-        self._find_shortcut.activated.connect(
-            lambda: self._find_bar.setVisible(not self._find_bar.isVisible())
-        )
 
         # Ctrl+S shortcut for save
         self._save_shortcut = QShortcut(QKeySequence("Ctrl+S"), self)
