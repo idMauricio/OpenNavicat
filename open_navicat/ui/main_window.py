@@ -194,6 +194,11 @@ class MainWindow(QMainWindow):
         self._workspace = QTabWidget(content)
         self._workspace.setTabsClosable(True)
         self._workspace.setMovable(True)
+        self._workspace.setDocumentMode(True)
+        self._workspace.setUsesScrollButtons(True)
+        self._workspace.setElideMode(Qt.TextElideMode.ElideRight)
+        self._workspace.setMinimumWidth(350)
+        self._workspace.currentChanged.connect(self._update_workspace_status)
         self._workspace.tabCloseRequested.connect(self._close_tab)
         self._workspace.tabBarDoubleClicked.connect(self._rename_tab)
         self._workspace.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -243,6 +248,15 @@ class MainWindow(QMainWindow):
             QSettings("OpenNavicat", "OpenNavicat").setValue(
                 "ui/workspace_splitter", sizes
             )
+
+    def _update_workspace_status(self, index: int) -> None:
+        """Show the active document name without clipping its tab title."""
+        if index >= 0:
+            title = self._workspace.tabText(index)
+            self._workspace.setTabToolTip(index, title)
+            self._status.showMessage(title)
+        else:
+            self._status.showMessage(t("status.ready"))
 
     def _refresh_ui(self) -> None:
         """Rebuild toolbar and menubar to reflect config changes (e.g. ai.enabled)."""
@@ -364,7 +378,6 @@ class MainWindow(QMainWindow):
         file_menu.addAction(act_settings)
         file_menu.addSeparator()
         act_exit = QAction(t("menu.file.exit"), self)
-        act_exit.setShortcut(QKeySequence("Ctrl+Q"))
         act_exit.triggered.connect(self.close)
         file_menu.addAction(act_exit)
 
@@ -425,10 +438,11 @@ class MainWindow(QMainWindow):
         view_menu.addSeparator()
         act_focus = QAction(t("menu.view.focus_mode"), self)
         act_focus.setCheckable(True)
+        act_focus.setShortcut(QKeySequence("F11"))
         act_focus.triggered.connect(self._toggle_focus_mode)
         view_menu.addAction(act_focus)
         act_full = QAction(t("menu.view.full_screen"), self)
-        act_full.setShortcut(QKeySequence("F11"))
+        act_full.setShortcut(QKeySequence("Ctrl+Shift+F11"))
         act_full.triggered.connect(self._toggle_full_screen)
         view_menu.addAction(act_full)
 
@@ -444,7 +458,9 @@ class MainWindow(QMainWindow):
         # ---- Query ----
         query_menu = menubar.addMenu(t("menu.query"))
         act_new = QAction(t("menu.query.new"), self)
-        act_new.setShortcut(QKeySequence("Ctrl+T"))
+        # Navicat users expect Ctrl+Q for a new query. Keep the old
+        # OpenNavicat Ctrl+T as a compatibility alias.
+        act_new.setShortcuts([QKeySequence("Ctrl+Q"), QKeySequence("Ctrl+T")])
         act_new.triggered.connect(self._new_query)
         query_menu.addAction(act_new)
         act_run = QAction(t("menu.query.run"), self)
