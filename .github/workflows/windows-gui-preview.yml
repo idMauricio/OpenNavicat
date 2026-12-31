@@ -2,13 +2,7 @@ name: Windows GUI preview (pt-BR)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feat/interface-navicat-ptbr
-    paths:
-      - "open_navicat/**"
-      - "tests/test_pt_br_locale.py"
-      - ".github/workflows/windows-gui-preview.yml"
+
 
 permissions:
   contents: read
