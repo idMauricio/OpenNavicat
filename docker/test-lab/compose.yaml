@@ -1,0 +1,95 @@
+name: opennavicat-lab
+x-base: &base
+  restart: unless-stopped
+  networks: [lab]
+services:
+  mysql:
+    <<: *base
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${LAB_ROOT_PASSWORD:-LabRoot123!}
+      MYSQL_DATABASE: loja_teste
+      MYSQL_USER: lab
+      MYSQL_PASSWORD: ${LAB_PASSWORD:-Lab123!}
+    ports: ["127.0.0.1:13306:3306"]
+    volumes: [mysql-data:/var/lib/mysql, ./init/mysql:/docker-entrypoint-initdb.d:ro]
+  mariadb:
+    <<: *base
+    image: mariadb:11.4
+    environment:
+      MARIADB_ROOT_PASSWORD: ${LAB_ROOT_PASSWORD:-LabRoot123!}
+      MARIADB_DATABASE: loja_teste
+      MARIADB_USER: lab
+      MARIADB_PASSWORD: ${LAB_PASSWORD:-Lab123!}
+    ports: ["127.0.0.1:13307:3306"]
+    volumes: [mariadb-data:/var/lib/mysql, ./init/mysql:/docker-entrypoint-initdb.d:ro]
+  postgres:
+    <<: *base
+    image: postgres:17
+    environment:
+      POSTGRES_DB: loja_teste
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: ${LAB_PASSWORD:-Lab123!}
+    ports: ["127.0.0.1:15432:5432"]
+    volumes: [postgres-data:/var/lib/postgresql/data, ./init/postgres:/docker-entrypoint-initdb.d:ro]
+  mongodb:
+    <<: *base
+    image: mongo:7
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${LAB_ROOT_PASSWORD:-LabRoot123!}
+    ports: ["127.0.0.1:27018:27017"]
+    volumes: [mongo-data:/data/db, ./init/mongo:/docker-entrypoint-initdb.d:ro]
+  redis:
+    <<: *base
+    image: redis:7.4
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${LAB_PASSWORD:-Lab123!}"]
+    ports: ["127.0.0.1:16379:6379"]
+    volumes: [redis-data:/data]
+  clickhouse:
+    <<: *base
+    image: clickhouse/clickhouse-server:25.3
+    environment:
+      CLICKHOUSE_DB: loja_teste
+      CLICKHOUSE_USER: lab
+      CLICKHOUSE_PASSWORD: ${LAB_PASSWORD:-Lab123!}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports: ["127.0.0.1:18123:8123", "127.0.0.1:19000:9000"]
+    volumes: [clickhouse-data:/var/lib/clickhouse, ./init/clickhouse:/docker-entrypoint-initdb.d:ro]
+  sqlserver:
+    <<: *base
+    profiles: [heavy]
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${LAB_ROOT_PASSWORD:-LabRoot123!}
+    ports: ["127.0.0.1:11433:1433"]
+    volumes: [mssql-data:/var/opt/mssql]
+  oracle:
+    <<: *base
+    profiles: [oracle]
+    image: gvenzl/oracle-free:23-slim
+    environment:
+      ORACLE_PASSWORD: ${LAB_ROOT_PASSWORD:-LabRoot123!}
+      APP_USER: LAB
+      APP_USER_PASSWORD: ${LAB_PASSWORD:-Lab123!}
+    ports: ["127.0.0.1:11521:1521"]
+    volumes: [oracle-data:/opt/oracle/oradata, ./init/oracle:/container-entrypoint-initdb.d:ro]
+  embedded-seed:
+    profiles: [embedded]
+    build: ./embedded
+    volumes: ["./data:/output"]
+    restart: "no"
+networks:
+  lab:
+    name: opennavicat-lab-network
+volumes:
+  mysql-data:
+  mariadb-data:
+  postgres-data:
+  mongo-data:
+  redis-data:
+  clickhouse-data:
+  mssql-data:
+  oracle-data:
