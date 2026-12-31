@@ -785,6 +785,19 @@ class SQLEditorWidget(QWidget):
         self._save_shortcut = QShortcut(QKeySequence("Ctrl+S"), self)
         self._save_shortcut.activated.connect(self._save_query)
 
+        # Query execution keys follow the Navicat query designer convention.
+        # Shortcuts are limited to the active SQL editor tab.
+        self._navicat_run_shortcut = QShortcut(QKeySequence("Ctrl+R"), self)
+        self._navicat_run_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self._navicat_run_shortcut.activated.connect(self._toggle_run_stop)
+        self._run_all_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Enter"), self)
+        self._run_all_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self._run_all_shortcut.activated.connect(self._execute_all)
+
         # Find/Replace bar
         self._find_bar = QWidget(editor_container)
         self._find_bar.setVisible(False)
@@ -851,6 +864,12 @@ class SQLEditorWidget(QWidget):
 
         t_layout.addStretch()
         self._status_label = QLabel(t("status.ready"), tab_bar)
+        self._cursor_label = QLabel("", tab_bar)
+        self._cursor_label.setObjectName("sqlCursorLocation")
+        self._cursor_label.setToolTip(t("sql_editor.cursor_location_tip"))
+        self._editor.cursorPositionChanged.connect(self._update_cursor_location)
+        self._update_cursor_location()
+        t_layout.addWidget(self._cursor_label)
         t_layout.addWidget(self._status_label)
 
         btn_export = QPushButton("📤 " + t("menu.file.export"), tab_bar)
@@ -889,6 +908,14 @@ class SQLEditorWidget(QWidget):
         splitter.splitterMoved.connect(self._remember_result_splitter)
 
         layout.addWidget(splitter)
+
+    def _update_cursor_location(self) -> None:
+        cursor = self._editor.textCursor()
+        self._cursor_label.setText(
+            t("sql_editor.cursor_location",
+              line=cursor.blockNumber() + 1,
+              column=cursor.positionInBlock() + 1)
+        )
 
     def _editor_clear(self) -> None:
         """Clear query text without changing the selected database."""
@@ -1542,8 +1569,8 @@ class SQLEditorWidget(QWidget):
             ("Ctrl+Shift+Enter", t("sql_editor.shortcut_run_all")),
             ("Ctrl+F", t("sql_editor.shortcut_find")),
             ("Ctrl+N", t("sql_editor.shortcut_new_conn")),
-            ("Ctrl+T", t("sql_editor.shortcut_new_query")),
-            ("Ctrl+Q", t("sql_editor.shortcut_exit")),
+            ("Ctrl+Q / Ctrl+T", t("sql_editor.shortcut_new_query")),
+            ("Ctrl+R", t("sql_editor.shortcut_run_sql")),
             ("Ctrl+I", t("sql_editor.shortcut_ai")),
             ("Ctrl+Return", t("sql_editor.shortcut_run_query")),
         ]
