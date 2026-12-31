@@ -253,7 +253,18 @@ class FilterPanel(QWidget):
         self._btn_clear.clicked.connect(self._clear_all)
         header.addWidget(self._btn_clear)
 
-        layout.addLayout(header)
+        # Keep controls accessible even when a translated label is longer.
+        header_widget = QWidget(self)
+        header_widget.setLayout(header)
+        header_widget.setMinimumWidth(header_widget.sizeHint().width())
+        header_scroll = QScrollArea(self)
+        header_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        header_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        header_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        header_scroll.setWidgetResizable(False)
+        header_scroll.setWidget(header_widget)
+        header_scroll.setFixedHeight(header_widget.sizeHint().height() + 18)
+        layout.addWidget(header_scroll)
 
         # Text mode input
         self._text_input = QLineEdit(self)
@@ -626,7 +637,20 @@ class TableViewerWidget(QWidget):
         self._dirty_label.setStyleSheet("color: #ffa500; font-weight: bold; font-size: 11px;")
         toolbar.addWidget(self._dirty_label)
 
-        layout.addWidget(toolbar)
+        # QToolBar may compress embedded QPushButtons (cutting captions such
+        # as Refresh/Add Row) when every database action shares one row.
+        # Preserve full button widths and expose the remainder by scrolling.
+        toolbar.setMovable(False)
+        toolbar.setMinimumWidth(toolbar.sizeHint().width())
+        toolbar_scroll = QScrollArea(self)
+        toolbar_scroll.setObjectName("tableActionsScrollArea")
+        toolbar_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        toolbar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        toolbar_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        toolbar_scroll.setWidgetResizable(False)
+        toolbar_scroll.setWidget(toolbar)
+        toolbar_scroll.setFixedHeight(toolbar.sizeHint().height() + 19)
+        layout.addWidget(toolbar_scroll)
 
         # -- Stacked widget: table grid (0) + form view (1) --
         self._view_stack = QStackedWidget(self)
