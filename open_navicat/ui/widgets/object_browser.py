@@ -806,10 +806,17 @@ class ObjectBrowser(QTreeWidget):
         layout = QVBoxLayout(container)
         layout.setContentsMargins(4, 4, 4, 4)
 
-        # Toolbar
+        # Object workspace: direct actions and a live local filter.
         toolbar = QHBoxLayout()
         toolbar.addWidget(QLabel(t("browser.table_list_title", db=db_name)))
         toolbar.addStretch()
+        search = QLineEdit(container)
+        search.setPlaceholderText(t("browser.filter_tables"))
+        search.setClearButtonEnabled(True)
+        toolbar.addWidget(search)
+        new_btn = QPushButton(t("browser.new_table"))
+        new_btn.clicked.connect(lambda: self._new_table_in_db(conn_id, db_name))
+        toolbar.addWidget(new_btn)
         refresh_btn = QPushButton(t("browser.refresh_short"))
         refresh_btn.clicked.connect(lambda: self._reload_table_list(conn_id, db_name, table_widget))
         toolbar.addWidget(refresh_btn)
@@ -839,23 +846,53 @@ class ObjectBrowser(QTreeWidget):
             lambda pos: self._show_table_list_context_menu(pos, table_widget, conn_id, db_name)
         )
 
+        count = QLabel(container)
+
+        def filter_rows(*_args):
+            query = search.text().casefold().strip()
+            visible = 0
+            for row in range(table_widget.rowCount()):
+                item = table_widget.item(row, 0)
+                match = item is not None and query in item.text().casefold()
+                table_widget.setRowHidden(row, not match)
+                visible += int(match)
+            count.setText(t("browser.table_count", visible=visible, total=table_widget.rowCount()))
+
+        def selected_name():
+            item = table_widget.item(table_widget.currentRow(), 0)
+            return item.text() if item else ""
+
+        open_btn = QPushButton(t("browser.open_table"), container)
+        design_btn = QPushButton(t("browser.design_table"), container)
+        open_btn.clicked.connect(lambda: self._open_table_tab_from_list(selected_name(), conn_id, db_name) if selected_name() else None)
+        design_btn.clicked.connect(lambda: self._design_table_from_list(selected_name(), conn_id, db_name) if selected_name() else None)
+        toolbar.insertWidget(1, open_btn)
+        toolbar.insertWidget(2, design_btn)
+        search.textChanged.connect(filter_rows)
         self._populate_table_list(table_widget, tables)
+        refresh_btn.clicked.connect(filter_rows)
+        table_widget.setSortingEnabled(True)
         layout.addWidget(table_widget)
+        layout.addWidget(count)
+        filter_rows()
 
         idx = mw._workspace.addTab(container, t("browser.table_list_tab", db=db_name))
         mw._workspace.setCurrentIndex(idx)
 
     def _populate_table_list(self, table_widget: QTableWidget, tables: list[dict]) -> None:
         """Fill table widget with metadata rows."""
+        sorting = table_widget.isSortingEnabled()
+        table_widget.setSortingEnabled(False)
         table_widget.setRowCount(len(tables))
         for row, info in enumerate(tables):
             table_widget.setItem(row, 0, QTableWidgetItem(info["name"]))
             ai = info.get("auto_increment")
             table_widget.setItem(row, 1, QTableWidgetItem(str(ai) if ai else ""))
-            table_widget.setItem(row, 2, QTableWidgetItem(info.get("update_time", "")))
+            table_widget.setItem(row, 2, QTableWidgetItem(str(info.get("update_time") or "")))
             dl = info.get("data_length", 0)
             table_widget.setItem(row, 3, QTableWidgetItem(_fmt_bytes(dl) if dl else ""))
-            table_widget.setItem(row, 4, QTableWidgetItem(info.get("engine", "")))
+            table_widget.setItem(row, 4, QTableWidgetItem(str(info.get("engine") or "")))
+        table_widget.setSortingEnabled(sorting)
 
     def _reload_table_list(self, conn_id: str, db_name: str, table_widget: QTableWidget) -> None:
         from open_navicat.ui.async_runner import run_sync
