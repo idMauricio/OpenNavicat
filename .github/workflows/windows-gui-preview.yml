@@ -1,8 +1,14 @@
 name: Windows GUI preview (pt-BR)
 
+# A build runs only when the workflow itself changes, or when started
+# manually. Ordinary UI commits no longer compile a ~90MB EXE each time.
 on:
   workflow_dispatch:
-
+  push:
+    branches:
+      - feat/interface-navicat-ptbr
+    paths:
+      - ".github/workflows/windows-gui-preview.yml"
 
 permissions:
   contents: read
