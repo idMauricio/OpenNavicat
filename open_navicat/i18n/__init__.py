@@ -45,7 +45,11 @@ def t(key: str, **kwargs: Any) -> str:
     """Translate a key into the current language, with optional format vars."""
     if not _TRANSLATIONS:
         set_language()
-    text = _TRANSLATIONS.get(key, key)
+    text = _TRANSLATIONS.get(key)
+    if text is None:
+        # Incomplete locales always fall back to readable English instead of
+        # displaying the raw translation key in the interface.
+        text = _load_lang("en_US").get(key, key)
     if kwargs:
         try:
             text = text.format(**kwargs)
