@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import webbrowser as _wb
 
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import Qt, Slot, QSettings
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStatusBar,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -132,6 +133,8 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Horizontal, body)
         splitter.setObjectName("workspaceSplitter")
         splitter.setHandleWidth(5)
+        splitter.setChildrenCollapsible(False)
+        self._workspace_splitter = splitter
         body_layout.addWidget(splitter)
 
         # Sidebar panel (tabbed: Browser / Favorites)
@@ -219,9 +222,27 @@ class MainWindow(QMainWindow):
         self._ai_copilot.sql_generated.connect(self._on_ai_sql_generated)
         splitter.addWidget(self._ai_copilot)
         splitter.setStretchFactor(2, 0)
-        splitter.setSizes([280, 900, 300])
+        settings = QSettings("OpenNavicat", "OpenNavicat")
+        saved_sizes = settings.value("ui/workspace_splitter")
+        if isinstance(saved_sizes, (tuple, list)) and len(saved_sizes) == 3:
+            try:
+                widths = [max(0, int(value)) for value in saved_sizes]
+                splitter.setSizes(widths if sum(widths) > 0 else [280, 900, 300])
+            except (TypeError, ValueError):
+                splitter.setSizes([280, 900, 300])
+        else:
+            splitter.setSizes([280, 900, 300])
+        splitter.splitterMoved.connect(self._save_workspace_splitter)
 
         main_layout.addWidget(body, 1)
+
+    def _save_workspace_splitter(self, _position: int, _index: int) -> None:
+        """Remember pane widths after the user resizes the workspace."""
+        sizes = self._workspace_splitter.sizes()
+        if len(sizes) == 3 and sum(sizes) > 0:
+            QSettings("OpenNavicat", "OpenNavicat").setValue(
+                "ui/workspace_splitter", sizes
+            )
 
     def _refresh_ui(self) -> None:
         """Rebuild toolbar and menubar to reflect config changes (e.g. ai.enabled)."""
