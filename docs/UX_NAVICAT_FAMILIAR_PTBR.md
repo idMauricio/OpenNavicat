@@ -24,6 +24,7 @@ As páginas indicadas são as páginas impressas do manual, não necessariamente
 | Barra principal | Ações frequentes visíveis; secundárias sob Mais ferramentas | Cap. 2, p. 27 |
 | Navegação | F5 atualiza o banco/conexão selecionados; Ctrl+F foca filtro | Cap. 2 e 23 |
 | Editor de dados | Barra condensada por tarefa e ações avançadas no menu | Cap. 6, pp. 93–118 |
+| Editor de dados | F5, Insert, Ctrl+Delete, Ctrl+S e Ctrl+R, com foco no editor | Cap. 23, pp. 379–380 |
 | Editor SQL | Executar, formatar, abrir, salvar, trechos e Ferramentas SQL organizados | Cap. 8, pp. 124–136 |
 | Editor SQL | Separação entre código e resultado ajustável e persistente | Cap. 8 |
 | Editor SQL | Indicador de linha/coluna do cursor | Usabilidade |
@@ -46,6 +47,11 @@ As páginas indicadas são as páginas impressas do manual, não necessariamente
 | Modo de foco | F11 |
 | Tela cheia | Ctrl+Shift+F11 |
 | Próxima aba | Ctrl+Tab |
+| Atualizar registros | F5 com foco na tabela |
+| Adicionar registro | Insert com foco na tabela |
+| Excluir registros | Ctrl+Delete com foco na tabela |
+| Salvar alterações na tabela | Ctrl+S com foco na tabela |
+| Aplicar filtro na tabela | Ctrl+R com foco na tabela |
 
 **Atenção:** o manual usa outras combinações para certos modos do editor (por exemplo, executar instrução corrente), que ainda precisam de correspondência funcional exata.
 
