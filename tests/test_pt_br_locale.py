@@ -10,11 +10,7 @@ def test_pt_br_locale_and_english_fallback():
     locale_path = Path(__file__).resolve().parents[1] / "open_navicat" / "i18n"
     english = json.loads((locale_path / "en_US.json").read_text(encoding="utf-8"))
     brazilian = json.loads((locale_path / "pt_BR.json").read_text(encoding="utf-8"))
-    assert set(brazilian) - set(english) == {
-        "lang.pt_BR", "data_viewer.more_actions",
-        "table_designer.more_field_actions", "sql_editor.more_tools",
-        "sql_editor.cursor_location", "sql_editor.cursor_location_tip",
-    }
+    assert set(brazilian) - set(english) == {"lang.pt_BR"}
     from string import Formatter
 
     for key, value in brazilian.items():
