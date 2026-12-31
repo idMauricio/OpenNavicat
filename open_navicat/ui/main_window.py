@@ -474,44 +474,46 @@ class MainWindow(QMainWindow):
 
         # ---- Tools ----
         tools_menu = menubar.addMenu(t("menu.tools"))
+        data_menu = tools_menu.addMenu(t("menu.tools.data_management"))
+        sync_menu = tools_menu.addMenu(t("menu.tools.sync_group"))
+        design_menu = tools_menu.addMenu(t("menu.tools.design_group"))
+        admin_menu = tools_menu.addMenu(t("menu.tools.admin_group"))
         act_import_t = QAction(t("menu.tools.import_wizard"), self)
         act_import_t.triggered.connect(self._show_import_wizard)
-        tools_menu.addAction(act_import_t)
+        data_menu.addAction(act_import_t)
         act_export_t = QAction(t("menu.tools.export_wizard"), self)
         act_export_t.triggered.connect(self._show_export_wizard)
-        tools_menu.addAction(act_export_t)
-        tools_menu.addSeparator()
+        data_menu.addAction(act_export_t)
         act_sync = QAction(t("menu.tools.structure_sync"), self)
         act_sync.triggered.connect(self._show_sync)
-        tools_menu.addAction(act_sync)
+        sync_menu.addAction(act_sync)
         act_data_sync = QAction(t("menu.tools.data_sync"), self)
         act_data_sync.triggered.connect(self._show_data_sync)
-        tools_menu.addAction(act_data_sync)
+        sync_menu.addAction(act_data_sync)
         act_backup = QAction(t("menu.tools.backup"), self)
         act_backup.triggered.connect(self._show_backup)
-        tools_menu.addAction(act_backup)
+        data_menu.addAction(act_backup)
         act_transfer = QAction(t("menu.tools.data_transfer"), self)
         act_transfer.triggered.connect(self._show_data_transfer)
-        tools_menu.addAction(act_transfer)
+        data_menu.addAction(act_transfer)
         act_dict = QAction(t("menu.tools.data_dictionary"), self)
         act_dict.triggered.connect(self._show_data_dictionary)
-        tools_menu.addAction(act_dict)
-        tools_menu.addSeparator()
+        design_menu.addAction(act_dict)
         act_scheduler = QAction(t("menu.tools.scheduler"), self)
         act_scheduler.triggered.connect(self._show_scheduler)
-        tools_menu.addAction(act_scheduler)
+        admin_menu.addAction(act_scheduler)
         act_security = QAction(t("menu.tools.security"), self)
         act_security.triggered.connect(self._show_security)
-        tools_menu.addAction(act_security)
+        admin_menu.addAction(act_security)
         act_bi = QAction(t("menu.tools.bi_dashboard"), self)
         act_bi.triggered.connect(self._show_bi_dashboard)
-        tools_menu.addAction(act_bi)
+        design_menu.addAction(act_bi)
         act_er = QAction(t("menu.tools.er_model"), self)
         act_er.triggered.connect(self._show_model_designer)
-        tools_menu.addAction(act_er)
+        design_menu.addAction(act_er)
         act_obj = QAction(t("menu.tools.object_designer"), self)
         act_obj.triggered.connect(self._show_object_designer)
-        tools_menu.addAction(act_obj)
+        design_menu.addAction(act_obj)
         tools_menu.addSeparator()
         act_cmdline = QAction(t("menu.tools.command_line"), self)
         act_cmdline.setShortcut(QKeySequence("F6"))
@@ -519,15 +521,14 @@ class MainWindow(QMainWindow):
         tools_menu.addAction(act_cmdline)
         act_monitor = QAction(t("menu.tools.server_monitor"), self)
         act_monitor.triggered.connect(self._show_server_monitor)
-        tools_menu.addAction(act_monitor)
+        admin_menu.addAction(act_monitor)
         act_history = QAction(t("menu.tools.history_log"), self)
         act_history.setShortcut(QKeySequence("Ctrl+L"))
         act_history.triggered.connect(self._show_history_log)
-        tools_menu.addAction(act_history)
-        tools_menu.addSeparator()
+        admin_menu.addAction(act_history)
         act_users = QAction(t("menu.tools.user_manager"), self)
         act_users.triggered.connect(self._show_user_manager)
-        tools_menu.addAction(act_users)
+        admin_menu.addAction(act_users)
 
         # ---- Window ----
         window_menu = menubar.addMenu(t("menu.window"))
@@ -625,27 +626,37 @@ class MainWindow(QMainWindow):
             ("|", None, "sep"),
             (t("menu.query.new"), self._new_query, "ghost"),
             (t("menu.query.run"), self._run_query, "primary"),
-            (t("menu.query.builder"), self._show_query_builder, "ghost"),
             ("|", None, "sep"),
             (t("toolbar.design_table"), self._design_table, "ghost"),
-            ("|", None, "sep"),
-            (t("menu.tools.backup"), self._show_backup, "ghost"),
-            (t("toolbar.sync"), self._show_sync, "ghost"),
         ]
 
-        for text, handler, btn_type in buttons:
+        for label, handler, btn_type in buttons:
             if btn_type == "sep":
                 sep = QFrame(bar)
                 sep.setFrameShape(QFrame.Shape.VLine)
                 sep.setObjectName("toolbarSep")
                 layout.addWidget(sep)
                 continue
-            btn = QPushButton(text, bar)
+            btn = QPushButton(label, bar)
+            btn.setToolTip(label.replace("&", ""))
             if btn_type == "primary":
                 btn.setProperty("class", "primary")
             if handler:
                 btn.clicked.connect(handler)
             layout.addWidget(btn)
+
+        more = QToolButton(bar)
+        more.setObjectName("toolbarMore")
+        more.setText(t("toolbar.more"))
+        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        more_menu = QMenu(more)
+        more_menu.addAction(t("menu.query.builder"), self._show_query_builder)
+        more_menu.addSeparator()
+        more_menu.addAction(t("menu.tools.backup"), self._show_backup)
+        more_menu.addAction(t("menu.tools.structure_sync"), self._show_sync)
+        more_menu.addAction(t("menu.tools.data_sync"), self._show_data_sync)
+        more.setMenu(more_menu)
+        layout.addWidget(more)
 
         layout.addStretch()
 
