@@ -99,6 +99,7 @@ class SettingsDialog(QDialog):
         self._combo_lang = QComboBox()
         self._combo_lang.addItem(t("lang.zh_CN"), "zh_CN")
         self._combo_lang.addItem(t("lang.en_US"), "en_US")
+        self._combo_lang.addItem(t("lang.pt_BR"), "pt_BR")
         self._combo_lang.currentIndexChanged.connect(self._on_language_changed)
         form.addRow(t("settings.language") + ":", self._combo_lang)
 

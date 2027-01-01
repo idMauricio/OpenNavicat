@@ -1,0 +1,76 @@
+name: Windows GUI preview (pt-BR)
+
+# A build runs only when the workflow itself changes, or when started
+# manually. Ordinary UI commits no longer compile a ~90MB EXE each time.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/interface-navicat-ptbr
+    paths:
+      - ".github/workflows/windows-gui-preview.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  gui-preview:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Poetry
+        run: python -m pip install poetry
+      - name: Install project dependencies
+        run: poetry install --all-extras --no-interaction
+      - name: Install tooling
+        run: poetry run python -m pip install pyinstaller pytest
+      - name: Run pt-BR locale regression test
+        run: poetry run python -m pytest tests/test_pt_br_locale.py tests/test_ui_layout_structure.py -q
+      - name: Check UI modules compile
+        run: poetry run python -m compileall -q open_navicat/ui
+      - name: Smoke-test Qt themes and navigation icons
+        env:
+          QT_QPA_PLATFORM: offscreen
+        shell: pwsh
+        run: |
+          @'
+          from PySide6.QtCore import Qt
+          from PySide6.QtWidgets import QApplication, QTreeWidget
+          from open_navicat.ui.themes.pro_light import _qss as light
+          from open_navicat.ui.themes.pro_dark import _qss as dark
+          from open_navicat.ui.widgets.object_browser import BrowserItem
+          app = QApplication([])
+          tree = QTreeWidget()
+          for kind in ("connection", "database", "group", "table", "view", "query", "index"):
+              node = BrowserItem(tree)
+              node.setData(0, Qt.ItemDataRole.UserRole, {"type": kind})
+              assert not node.icon(0).isNull(), kind
+          for qss in (light(), dark()):
+              assert "QWidget#toolbarPanel QToolButton" in qss
+              app.setStyleSheet(qss)
+              tree.ensurePolished()
+              app.processEvents()
+          print("Qt theme and navigation icon smoke test passed")
+          '@ | poetry run python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows GUI
+        run: poetry run pyinstaller --noconfirm --clean opennavicat-gui.spec
+      - name: Rename executable and calculate checksum
+        shell: pwsh
+        run: |
+          Rename-Item "dist/opennavicat.exe" "OpenNavicat-ptBR-preview.exe"
+          $name = "OpenNavicat-ptBR-preview.exe"
+          $hash = (Get-FileHash -Algorithm SHA256 -Path "dist/$name").Hash.ToLower()
+          "$hash  $name" | Set-Content -Encoding ascii "dist/$name.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenNavicat-ptBR-preview
+          path: |
+            dist/OpenNavicat-ptBR-preview.exe
+            dist/OpenNavicat-ptBR-preview.exe.sha256
+          retention-days: 30
+          if-no-files-found: error

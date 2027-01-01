@@ -6,7 +6,7 @@ import logging
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTextEdit,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -253,7 +254,18 @@ class FilterPanel(QWidget):
         self._btn_clear.clicked.connect(self._clear_all)
         header.addWidget(self._btn_clear)
 
-        layout.addLayout(header)
+        # Keep controls accessible even when a translated label is longer.
+        header_widget = QWidget(self)
+        header_widget.setLayout(header)
+        header_widget.setMinimumWidth(header_widget.sizeHint().width())
+        header_scroll = QScrollArea(self)
+        header_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        header_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        header_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        header_scroll.setWidgetResizable(False)
+        header_scroll.setWidget(header_widget)
+        header_scroll.setFixedHeight(header_widget.sizeHint().height() + 18)
+        layout.addWidget(header_scroll)
 
         # Text mode input
         self._text_input = QLineEdit(self)
@@ -525,12 +537,8 @@ class TableViewerWidget(QWidget):
         self._btn_redo.setEnabled(False)
         toolbar.addWidget(self._btn_redo)
 
-        # Review the statements before running them
-        self._btn_preview = QPushButton(t("table_viewer.preview_sql"), self)
-        self._btn_preview.clicked.connect(self._show_sql_preview)
-        toolbar.addWidget(self._btn_preview)
-
-        # Batch Commit / Rollback
+        # Core actions remain visible. Less frequent options are grouped
+        # in a menu so labels remain readable at typical desktop widths.
         self._btn_batch_commit = QPushButton(t("data_viewer.commit"), self)
         self._btn_batch_commit.setProperty("class", "primary")
         self._btn_batch_commit.clicked.connect(self._commit_batch)
@@ -540,33 +548,43 @@ class TableViewerWidget(QWidget):
         toolbar.addWidget(self._btn_batch_rollback)
 
         toolbar.addSeparator()
-
-        # Transaction control
-        self._btn_tx_begin = QPushButton(t("data_viewer.tx_begin"), self)
-        self._btn_tx_begin.clicked.connect(self._tx_begin)
-        toolbar.addWidget(self._btn_tx_begin)
-        self._btn_tx_commit = QPushButton(t("data_viewer.tx_commit"), self)
-        self._btn_tx_commit.clicked.connect(self._tx_commit)
-        toolbar.addWidget(self._btn_tx_commit)
-        self._btn_tx_rollback = QPushButton(t("data_viewer.tx_rollback"), self)
-        self._btn_tx_rollback.clicked.connect(self._tx_rollback)
-        toolbar.addWidget(self._btn_tx_rollback)
-
-        toolbar.addSeparator()
-
-        # View mode toggle
         self._btn_form_view = QPushButton(t("table_viewer.form_view"), self)
         self._btn_form_view.setCheckable(True)
         self._btn_form_view.clicked.connect(self._toggle_view_mode)
         toolbar.addWidget(self._btn_form_view)
 
         toolbar.addSeparator()
+        self._btn_sort = QPushButton(t("data_viewer.sort"), self)
+        self._btn_sort.setCheckable(True)
+        self._btn_sort.clicked.connect(self._show_sort_popup)
+        toolbar.addWidget(self._btn_sort)
 
-        # Group 3: Filter, Sort, Columns
-        toolbar.addWidget(QLabel(t("data_viewer.filter") + ":", self))
+        more = QToolButton(self)
+        more.setText(t("data_viewer.more_actions"))
+        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(more)
+        menu.addAction(t("table_viewer.preview_sql"), self._show_sql_preview)
+        menu.addSeparator()
+        menu.addAction(t("data_viewer.tx_begin"), self._tx_begin)
+        menu.addAction(t("data_viewer.tx_commit"), self._tx_commit)
+        menu.addAction(t("data_viewer.tx_rollback"), self._tx_rollback)
+        menu.addSeparator()
+        menu.addAction(t("data_viewer.columns"), self._show_columns_manager)
+        menu.addAction(t("table_viewer.conditional_format"), self._show_conditional_formatting)
+        menu.addSeparator()
+        menu.addAction(t("menu.file.import"), self._import_data)
+        menu.addAction(t("menu.file.export"), self._export_data)
+        menu.addAction(t("data_viewer.gen_data"), self._generate_test_data)
+        menu.addAction(t("data_viewer.data_analysis"), self._show_data_analysis)
+        menu.addAction(t("data_viewer.bi_workspace"), self._show_bi_workspace)
+        more.setMenu(menu)
+        toolbar.addWidget(more)
+
+        toolbar.addSeparator()
         self._filter_input = QLineEdit(self)
         self._filter_input.setPlaceholderText(t("table_viewer.filter_placeholder"))
-        self._filter_input.setMinimumWidth(260)
+        self._filter_input.setMinimumWidth(180)
+        self._filter_input.setMaximumWidth(280)
         self._filter_input.returnPressed.connect(self._apply_filter)
         toolbar.addWidget(self._filter_input)
 
@@ -574,51 +592,14 @@ class TableViewerWidget(QWidget):
         self._btn_filter.clicked.connect(self._apply_filter)
         toolbar.addWidget(self._btn_filter)
 
-        self._btn_sort = QPushButton(t("data_viewer.sort"), self)
-        self._btn_sort.setCheckable(True)
-        self._btn_sort.clicked.connect(self._show_sort_popup)
-        toolbar.addWidget(self._btn_sort)
-
-        self._btn_columns = QPushButton(t("data_viewer.columns"), self)
-        self._btn_columns.clicked.connect(self._show_columns_manager)
-        toolbar.addWidget(self._btn_columns)
-
-        self._btn_cond_fmt = QPushButton(t("table_viewer.conditional_format"), self)
-        self._btn_cond_fmt.clicked.connect(self._show_conditional_formatting)
-        toolbar.addWidget(self._btn_cond_fmt)
-
         toolbar.addSeparator()
-
-        # Group 4: Import, Export, Analysis, Gen, BI
-        self._btn_export = QPushButton("📤 " + t("menu.file.export"), self)
-        self._btn_export.clicked.connect(self._export_data)
-        toolbar.addWidget(self._btn_export)
-
-        self._btn_import = QPushButton("📥 " + t("menu.file.import"), self)
-        self._btn_import.clicked.connect(self._import_data)
-        toolbar.addWidget(self._btn_import)
-
-        self._btn_gen_data = QPushButton(t("data_viewer.gen_data"), self)
-        self._btn_gen_data.clicked.connect(self._generate_test_data)
-        toolbar.addWidget(self._btn_gen_data)
-
-        self._btn_analysis = QPushButton(t("data_viewer.data_analysis"), self)
-        self._btn_analysis.clicked.connect(self._show_data_analysis)
-        toolbar.addWidget(self._btn_analysis)
-
-        self._btn_bi = QPushButton(t("data_viewer.bi_workspace"), self)
-        self._btn_bi.clicked.connect(self._show_bi_workspace)
-        toolbar.addWidget(self._btn_bi)
-
-        toolbar.addSeparator()
-        toolbar.addWidget(QLabel(t("data_viewer.per_page") + ":", self))
         self._combo_page_size = QComboBox(self)
-        self._combo_page_size.addItems([str(s) for s in self.PAGE_SIZES])
+        self._combo_page_size.addItems([str(n) for n in self.PAGE_SIZES])
         self._combo_page_size.setCurrentText(str(self._page_size))
+        self._combo_page_size.setToolTip(t("data_viewer.per_page"))
         self._combo_page_size.currentTextChanged.connect(self._change_page_size)
         toolbar.addWidget(self._combo_page_size)
 
-        toolbar.addSeparator()
         self._status_msg = QLabel("", self)
         self._status_msg.setStyleSheet("color: #888; font-size: 11px;")
         toolbar.addWidget(self._status_msg)
@@ -626,7 +607,37 @@ class TableViewerWidget(QWidget):
         self._dirty_label.setStyleSheet("color: #ffa500; font-weight: bold; font-size: 11px;")
         toolbar.addWidget(self._dirty_label)
 
-        layout.addWidget(toolbar)
+        # QToolBar may compress embedded QPushButtons (cutting captions such
+        # as Refresh/Add Row) when every database action shares one row.
+        # Preserve full button widths and expose the remainder by scrolling.
+        toolbar.setMovable(False)
+        toolbar.setMinimumWidth(toolbar.sizeHint().width())
+        toolbar_scroll = QScrollArea(self)
+        toolbar_scroll.setObjectName("tableActionsScrollArea")
+        toolbar_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        toolbar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        toolbar_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        toolbar_scroll.setWidgetResizable(False)
+        toolbar_scroll.setWidget(toolbar)
+        toolbar_scroll.setFixedHeight(toolbar.sizeHint().height() + 19)
+        layout.addWidget(toolbar_scroll)
+
+        # Familiar record editing shortcuts, scoped to the active table tab.
+        # Delete is deliberately Ctrl+Delete so a plain Delete still edits
+        # cell contents; destructive operations retain their confirmation.
+        shortcuts = [
+            ("F5", self._load_page),
+            ("Insert", self._add_row),
+            ("Ctrl+Delete", self._delete_selected),
+            ("Ctrl+S", self._commit_batch),
+            ("Ctrl+R", self._apply_filter),
+        ]
+        self._table_shortcuts = []
+        for key, callback in shortcuts:
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(callback)
+            self._table_shortcuts.append(shortcut)
 
         # -- Stacked widget: table grid (0) + form view (1) --
         self._view_stack = QStackedWidget(self)

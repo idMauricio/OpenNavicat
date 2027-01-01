@@ -19,6 +19,7 @@ from open_navicat.config import config
 
 _TRANSLATIONS: dict[str, str] = {}
 _CURRENT_LANG: str = ""
+_ENGLISH_FALLBACK: dict[str, str] | None = None
 
 
 def _load_lang(lang: str) -> dict[str, str]:
@@ -45,7 +46,14 @@ def t(key: str, **kwargs: Any) -> str:
     """Translate a key into the current language, with optional format vars."""
     if not _TRANSLATIONS:
         set_language()
-    text = _TRANSLATIONS.get(key, key)
+    global _ENGLISH_FALLBACK
+    text = _TRANSLATIONS.get(key)
+    if text is None:
+        # Load the English fallback only once. Partial locales should never
+        # display raw translation keys for already-known English strings.
+        if _ENGLISH_FALLBACK is None:
+            _ENGLISH_FALLBACK = _load_lang("en_US")
+        text = _ENGLISH_FALLBACK.get(key, key)
     if kwargs:
         try:
             text = text.format(**kwargs)

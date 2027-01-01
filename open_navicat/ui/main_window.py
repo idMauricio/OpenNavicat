@@ -5,11 +5,13 @@ from __future__ import annotations
 import logging
 import webbrowser as _wb
 
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import Qt, Slot, QSettings, QSize, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QDockWidget,
+    QPlainTextEdit,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -18,8 +20,14 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QStackedWidget,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
     QStatusBar,
+    QStyle,
+    QListWidgetItem,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -124,12 +132,21 @@ class MainWindow(QMainWindow):
         body_layout = QHBoxLayout(body)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
+        # Resizable navigation / workspace / optional AI panels, matching the
+        # familiar three-pane database-manager workspace.
+        splitter = QSplitter(Qt.Orientation.Horizontal, body)
+        splitter.setObjectName("workspaceSplitter")
+        splitter.setHandleWidth(5)
+        splitter.setChildrenCollapsible(False)
+        self._workspace_splitter = splitter
+        body_layout.addWidget(splitter)
 
         # Sidebar panel (tabbed: Browser / Favorites)
         sidebar_panel = QWidget(body)
         sidebar_panel.setObjectName("sidebarPanel")
-        sidebar_panel.setMinimumWidth(200)
-        sidebar_panel.setMaximumWidth(400)
+        self._sidebar_panel = sidebar_panel
+        sidebar_panel.setMinimumWidth(225)
+        sidebar_panel.setMaximumWidth(460)
         sidebar_layout = QVBoxLayout(sidebar_panel)
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
         sidebar_layout.setSpacing(0)
@@ -163,13 +180,16 @@ class MainWindow(QMainWindow):
         self._object_browser.setObjectName("objectBrowser")
         self._sidebar_stack.addWidget(self._object_browser)
         self._connect_browser_menu_actions()
+        self._object_browser.currentItemChanged.connect(
+            self._update_information_pane
+        )
 
         # Page 1: Favorites panel
         self._favorites_panel = self._create_favorites_panel()
         self._sidebar_stack.addWidget(self._favorites_panel)
 
         sidebar_layout.addWidget(self._sidebar_stack, 1)
-        body_layout.addWidget(sidebar_panel)
+        splitter.addWidget(sidebar_panel)
 
         # Main content area
         content = QWidget(body)
@@ -182,11 +202,25 @@ class MainWindow(QMainWindow):
         self._workspace = QTabWidget(content)
         self._workspace.setTabsClosable(True)
         self._workspace.setMovable(True)
+        self._workspace.setDocumentMode(True)
+        self._workspace.setUsesScrollButtons(True)
+        self._workspace.setElideMode(Qt.TextElideMode.ElideRight)
+        self._workspace.setMinimumWidth(350)
+        self._workspace.currentChanged.connect(self._update_workspace_status)
         self._workspace.tabCloseRequested.connect(self._close_tab)
         self._workspace.tabBarDoubleClicked.connect(self._rename_tab)
         self._workspace.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._workspace.tabBar().customContextMenuRequested.connect(self._tab_context_menu)
-        content_layout.addWidget(self._workspace, 1)
+        self._document_stack = QStackedWidget(content)
+        self._home = self._create_home_page()
+        self._document_stack.addWidget(self._home)
+        self._document_stack.addWidget(self._workspace)
+        content_layout.addWidget(self._document_stack, 1)
+        self._home_refresh_timer = QTimer(self)
+        self._home_refresh_timer.setSingleShot(True)
+        self._home_refresh_timer.timeout.connect(self._refresh_home_connections)
+        self._object_browser.connections_changed.connect(self._schedule_home_refresh)
+        self._refresh_home_connections()
 
         # CLI Command panel (bottom, collapsible)
         self._command_panel = CommandPanel(content)
@@ -200,15 +234,170 @@ class MainWindow(QMainWindow):
         self._status.showMessage(t("status.ready"))
         content_layout.addWidget(self._status)
 
-        body_layout.addWidget(content, 1)
+        splitter.addWidget(content)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
 
         # AI Copilot sidebar (right)
         self._ai_copilot = AICopilotSidebar(body)
         self._ai_copilot.setObjectName("aiCopilotSidebar")
         self._ai_copilot.sql_generated.connect(self._on_ai_sql_generated)
-        body_layout.addWidget(self._ai_copilot)
+        splitter.addWidget(self._ai_copilot)
+        splitter.setStretchFactor(2, 0)
+        settings = QSettings("OpenNavicat", "OpenNavicat")
+        saved_sizes = settings.value("ui/workspace_splitter")
+        if isinstance(saved_sizes, (tuple, list)) and len(saved_sizes) == 3:
+            try:
+                widths = [max(0, int(value)) for value in saved_sizes]
+                splitter.setSizes(widths if sum(widths) > 0 else [280, 900, 300])
+            except (TypeError, ValueError):
+                splitter.setSizes([280, 900, 300])
+        else:
+            splitter.setSizes([280, 900, 300])
+        splitter.splitterMoved.connect(self._save_workspace_splitter)
 
         main_layout.addWidget(body, 1)
+
+        # A real, context-sensitive Information Pane. Previously the View menu
+        # accidentally hid the status bar instead of showing object details.
+        self._info_dock = QDockWidget(t("menu.view.info_pane"), self)
+        self._info_dock.setObjectName("objectInformationDock")
+        self._info_dock.setAllowedAreas(
+            Qt.DockWidgetArea.LeftDockWidgetArea
+            | Qt.DockWidgetArea.RightDockWidgetArea
+        )
+        self._info_dock.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetMovable
+            | QDockWidget.DockWidgetFeature.DockWidgetClosable
+            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+        )
+        self._info_content = QPlainTextEdit(self._info_dock)
+        self._info_content.setReadOnly(True)
+        self._info_content.setPlainText(t("info.select_object"))
+        self._info_dock.setWidget(self._info_content)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._info_dock)
+        self._info_dock.hide()
+        self._info_dock.visibilityChanged.connect(self._sync_info_visibility)
+
+    def _update_information_pane(self, current, _previous=None) -> None:
+        """Show safe metadata from the selected tree object, not credentials."""
+        if not hasattr(self, "_info_content"):
+            return
+        if current is None:
+            self._info_content.setPlainText(t("info.select_object"))
+            return
+        data = current.data(0, Qt.ItemDataRole.UserRole)
+        info = data if isinstance(data, dict) else {}
+        lines = [current.text(0)]
+        for key, label in [
+            ("type", "info.type"),
+            ("database", "info.database"),
+            ("connection_id", "info.connection"),
+            ("engine", "info.engine"),
+        ]:
+            value = info.get(key)
+            if value:
+                lines.append(f"{t(label)}: {value}")
+        self._info_content.setPlainText("\n".join(lines))
+
+    def _sync_info_visibility(self, visible: bool) -> None:
+        if hasattr(self, "_act_info"):
+            self._act_info.setChecked(visible)
+
+    def _save_workspace_splitter(self, _position: int, _index: int) -> None:
+        """Remember pane widths after the user resizes the workspace."""
+        sizes = self._workspace_splitter.sizes()
+        if len(sizes) == 3 and sum(sizes) > 0:
+            QSettings("OpenNavicat", "OpenNavicat").setValue(
+                "ui/workspace_splitter", sizes
+            )
+
+    def _create_home_page(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(32, 28, 32, 24)
+        layout.setSpacing(16)
+        title = QLabel("OpenNavicat", page)
+        font = title.font()
+        font.setPointSize(24)
+        font.setBold(True)
+        title.setFont(font)
+        layout.addWidget(title)
+        layout.addWidget(QLabel(t("home.subtitle"), page))
+        actions = QHBoxLayout()
+        for key, callback, icon in [
+            ("menu.file.new_connection", self._new_connection, QStyle.StandardPixmap.SP_DriveNetIcon),
+            ("browser.import_connection", self._import_home_connections, QStyle.StandardPixmap.SP_DialogOpenButton),
+            ("menu.file.settings", self._show_settings, QStyle.StandardPixmap.SP_FileDialogDetailedView),
+        ]:
+            button = QToolButton(page)
+            button.setText(t(key))
+            button.setIcon(self.style().standardIcon(icon))
+            button.setIconSize(QSize(32, 32))
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setMinimumSize(145, 85)
+            button.clicked.connect(callback)
+            actions.addWidget(button)
+        actions.addStretch()
+        layout.addLayout(actions)
+        heading = QLabel(t("home.connections"), page)
+        heading.setStyleSheet("font-size: 16px; font-weight: bold;")
+        layout.addWidget(heading)
+        self._home_connections = QListWidget(page)
+        self._home_connections.setIconSize(QSize(24, 24))
+        self._home_connections.setAlternatingRowColors(True)
+        self._home_connections.itemDoubleClicked.connect(self._open_home_connection)
+        layout.addWidget(self._home_connections, 1)
+        self._home_hint = QLabel(page)
+        self._home_hint.setWordWrap(True)
+        layout.addWidget(self._home_hint)
+        return page
+
+    def _import_home_connections(self) -> None:
+        self._object_browser.import_connections()
+
+    def _schedule_home_refresh(self) -> None:
+        self._home_refresh_timer.start(0)
+
+    def _refresh_home_connections(self, *_args) -> None:
+        from open_navicat.dal.local_config import local_db
+        self._home_connections.clear()
+        for conn in local_db.list_connections():
+            item = QListWidgetItem(self.style().standardIcon(
+                QStyle.StandardPixmap.SP_DriveNetIcon), conn.display_name)
+            item.setData(Qt.ItemDataRole.UserRole, conn.id)
+            self._home_connections.addItem(item)
+        self._home_hint.setText(t("home.open_hint" if self._home_connections.count()
+                                  else "home.empty_hint"))
+
+    def _open_home_connection(self, item) -> None:
+        conn_id = item.data(Qt.ItemDataRole.UserRole)
+        from PySide6.QtWidgets import QTreeWidgetItemIterator
+        iterator = QTreeWidgetItemIterator(self._object_browser)
+        while iterator.value():
+            node = iterator.value()
+            data = node.data(0, Qt.ItemDataRole.UserRole) or {}
+            if data.get("type") == "connection" and data.get("id") == conn_id:
+                self._switch_sidebar_tab("browser")
+                self._object_browser.setCurrentItem(node)
+                self._object_browser._expand_connection(node)
+                node.setExpanded(True)
+                return
+            iterator += 1
+
+    def _update_workspace_status(self, index: int) -> None:
+        if hasattr(self, "_document_stack"):
+            self._document_stack.setCurrentIndex(1 if index >= 0 else 0)
+        if not hasattr(self, "_status"):
+            return
+        """Show the active document name without clipping its tab title."""
+        if index >= 0:
+            title = self._workspace.tabText(index)
+            if not self._workspace.tabToolTip(index):
+                self._workspace.setTabToolTip(index, title)
+            self._status.showMessage(title)
+        else:
+            self._status.showMessage(t("status.ready"))
 
     def _refresh_ui(self) -> None:
         """Rebuild toolbar and menubar to reflect config changes (e.g. ai.enabled)."""
@@ -219,7 +408,8 @@ class MainWindow(QMainWindow):
         self._main_layout.removeWidget(self._toolbar)
         self._toolbar.deleteLater()
         self._toolbar = self._create_toolbar()
-        self._main_layout.insertWidget(1, self._toolbar)
+        self._main_layout.insertWidget(0, self._toolbar)
+        self._connect_browser_menu_actions()
 
     def _create_favorites_panel(self) -> QWidget:
         """Create the favorites list panel for the sidebar."""
@@ -330,7 +520,6 @@ class MainWindow(QMainWindow):
         file_menu.addAction(act_settings)
         file_menu.addSeparator()
         act_exit = QAction(t("menu.file.exit"), self)
-        act_exit.setShortcut(QKeySequence("Ctrl+Q"))
         act_exit.triggered.connect(self.close)
         file_menu.addAction(act_exit)
 
@@ -359,11 +548,19 @@ class MainWindow(QMainWindow):
         view_menu = menubar.addMenu(t("menu.view"))
         act_nav = QAction(t("menu.view.nav_pane"), self)
         act_nav.setCheckable(True)
-        act_nav.setChecked(True)
+        act_nav.setChecked(
+            getattr(self, "_sidebar_panel", None) is None
+            or self._sidebar_panel.isVisible()
+        )
+        self._act_nav = act_nav
         act_nav.triggered.connect(self._toggle_nav_pane)
         view_menu.addAction(act_nav)
         act_info = QAction(t("menu.view.info_pane"), self)
         act_info.setCheckable(True)
+        self._act_info = act_info
+        act_info.setChecked(
+            hasattr(self, "_info_dock") and self._info_dock.isVisible()
+        )
         act_info.triggered.connect(self._toggle_info_pane)
         view_menu.addAction(act_info)
         view_menu.addSeparator()
@@ -391,10 +588,11 @@ class MainWindow(QMainWindow):
         view_menu.addSeparator()
         act_focus = QAction(t("menu.view.focus_mode"), self)
         act_focus.setCheckable(True)
+        act_focus.setShortcut(QKeySequence("F11"))
         act_focus.triggered.connect(self._toggle_focus_mode)
         view_menu.addAction(act_focus)
         act_full = QAction(t("menu.view.full_screen"), self)
-        act_full.setShortcut(QKeySequence("F11"))
+        act_full.setShortcut(QKeySequence("Ctrl+Shift+F11"))
         act_full.triggered.connect(self._toggle_full_screen)
         view_menu.addAction(act_full)
 
@@ -410,7 +608,9 @@ class MainWindow(QMainWindow):
         # ---- Query ----
         query_menu = menubar.addMenu(t("menu.query"))
         act_new = QAction(t("menu.query.new"), self)
-        act_new.setShortcut(QKeySequence("Ctrl+T"))
+        # Navicat users expect Ctrl+Q for a new query. Keep the old
+        # OpenNavicat Ctrl+T as a compatibility alias.
+        act_new.setShortcuts([QKeySequence("Ctrl+Q"), QKeySequence("Ctrl+T")])
         act_new.triggered.connect(self._new_query)
         query_menu.addAction(act_new)
         act_run = QAction(t("menu.query.run"), self)
@@ -440,44 +640,46 @@ class MainWindow(QMainWindow):
 
         # ---- Tools ----
         tools_menu = menubar.addMenu(t("menu.tools"))
+        data_menu = tools_menu.addMenu(t("menu.tools.data_management"))
+        sync_menu = tools_menu.addMenu(t("menu.tools.sync_group"))
+        design_menu = tools_menu.addMenu(t("menu.tools.design_group"))
+        admin_menu = tools_menu.addMenu(t("menu.tools.admin_group"))
         act_import_t = QAction(t("menu.tools.import_wizard"), self)
         act_import_t.triggered.connect(self._show_import_wizard)
-        tools_menu.addAction(act_import_t)
+        data_menu.addAction(act_import_t)
         act_export_t = QAction(t("menu.tools.export_wizard"), self)
         act_export_t.triggered.connect(self._show_export_wizard)
-        tools_menu.addAction(act_export_t)
-        tools_menu.addSeparator()
+        data_menu.addAction(act_export_t)
         act_sync = QAction(t("menu.tools.structure_sync"), self)
         act_sync.triggered.connect(self._show_sync)
-        tools_menu.addAction(act_sync)
+        sync_menu.addAction(act_sync)
         act_data_sync = QAction(t("menu.tools.data_sync"), self)
         act_data_sync.triggered.connect(self._show_data_sync)
-        tools_menu.addAction(act_data_sync)
+        sync_menu.addAction(act_data_sync)
         act_backup = QAction(t("menu.tools.backup"), self)
         act_backup.triggered.connect(self._show_backup)
-        tools_menu.addAction(act_backup)
+        data_menu.addAction(act_backup)
         act_transfer = QAction(t("menu.tools.data_transfer"), self)
         act_transfer.triggered.connect(self._show_data_transfer)
-        tools_menu.addAction(act_transfer)
+        data_menu.addAction(act_transfer)
         act_dict = QAction(t("menu.tools.data_dictionary"), self)
         act_dict.triggered.connect(self._show_data_dictionary)
-        tools_menu.addAction(act_dict)
-        tools_menu.addSeparator()
+        design_menu.addAction(act_dict)
         act_scheduler = QAction(t("menu.tools.scheduler"), self)
         act_scheduler.triggered.connect(self._show_scheduler)
-        tools_menu.addAction(act_scheduler)
+        admin_menu.addAction(act_scheduler)
         act_security = QAction(t("menu.tools.security"), self)
         act_security.triggered.connect(self._show_security)
-        tools_menu.addAction(act_security)
+        admin_menu.addAction(act_security)
         act_bi = QAction(t("menu.tools.bi_dashboard"), self)
         act_bi.triggered.connect(self._show_bi_dashboard)
-        tools_menu.addAction(act_bi)
+        design_menu.addAction(act_bi)
         act_er = QAction(t("menu.tools.er_model"), self)
         act_er.triggered.connect(self._show_model_designer)
-        tools_menu.addAction(act_er)
+        design_menu.addAction(act_er)
         act_obj = QAction(t("menu.tools.object_designer"), self)
         act_obj.triggered.connect(self._show_object_designer)
-        tools_menu.addAction(act_obj)
+        design_menu.addAction(act_obj)
         tools_menu.addSeparator()
         act_cmdline = QAction(t("menu.tools.command_line"), self)
         act_cmdline.setShortcut(QKeySequence("F6"))
@@ -485,15 +687,14 @@ class MainWindow(QMainWindow):
         tools_menu.addAction(act_cmdline)
         act_monitor = QAction(t("menu.tools.server_monitor"), self)
         act_monitor.triggered.connect(self._show_server_monitor)
-        tools_menu.addAction(act_monitor)
+        admin_menu.addAction(act_monitor)
         act_history = QAction(t("menu.tools.history_log"), self)
         act_history.setShortcut(QKeySequence("Ctrl+L"))
         act_history.triggered.connect(self._show_history_log)
-        tools_menu.addAction(act_history)
-        tools_menu.addSeparator()
+        admin_menu.addAction(act_history)
         act_users = QAction(t("menu.tools.user_manager"), self)
         act_users.triggered.connect(self._show_user_manager)
-        tools_menu.addAction(act_users)
+        admin_menu.addAction(act_users)
 
         # ---- Window ----
         window_menu = menubar.addMenu(t("menu.window"))
@@ -591,27 +792,47 @@ class MainWindow(QMainWindow):
             ("|", None, "sep"),
             (t("menu.query.new"), self._new_query, "ghost"),
             (t("menu.query.run"), self._run_query, "primary"),
-            (t("menu.query.builder"), self._show_query_builder, "ghost"),
             ("|", None, "sep"),
             (t("toolbar.design_table"), self._design_table, "ghost"),
-            ("|", None, "sep"),
-            (t("menu.tools.backup"), self._show_backup, "ghost"),
-            (t("toolbar.sync"), self._show_sync, "ghost"),
         ]
 
-        for text, handler, btn_type in buttons:
+        for label, handler, btn_type in buttons:
             if btn_type == "sep":
                 sep = QFrame(bar)
                 sep.setFrameShape(QFrame.Shape.VLine)
                 sep.setObjectName("toolbarSep")
                 layout.addWidget(sep)
                 continue
-            btn = QPushButton(text, bar)
+            btn = QToolButton(bar)
+            icons = {self._new_connection: QStyle.StandardPixmap.SP_DriveNetIcon,
+                     self._new_query: QStyle.StandardPixmap.SP_FileIcon,
+                     self._run_query: QStyle.StandardPixmap.SP_MediaPlay,
+                     self._design_table: QStyle.StandardPixmap.SP_FileDialogDetailedView}
+            btn.setText(label)
+            btn.setIcon(self.style().standardIcon(icons[handler]))
+            btn.setIconSize(QSize(28, 28))
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            btn.setMinimumHeight(65)
+            btn.setAutoRaise(True)
+            btn.setToolTip(label.replace("&", ""))
             if btn_type == "primary":
                 btn.setProperty("class", "primary")
             if handler:
                 btn.clicked.connect(handler)
             layout.addWidget(btn)
+
+        more = QToolButton(bar)
+        more.setObjectName("toolbarMore")
+        more.setText(t("toolbar.more"))
+        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        more_menu = QMenu(more)
+        more_menu.addAction(t("menu.query.builder"), self._show_query_builder)
+        more_menu.addSeparator()
+        more_menu.addAction(t("menu.tools.backup"), self._show_backup)
+        more_menu.addAction(t("menu.tools.structure_sync"), self._show_sync)
+        more_menu.addAction(t("menu.tools.data_sync"), self._show_data_sync)
+        more.setMenu(more_menu)
+        layout.addWidget(more)
 
         layout.addStretch()
 
@@ -629,7 +850,19 @@ class MainWindow(QMainWindow):
             ai_btn.clicked.connect(self._ai_query)
             layout.addWidget(ai_btn)
 
-        return bar
+        # Keep long localized captions readable at narrow window sizes:
+        # horizontal scrolling is preferable to silently clipping actions.
+        bar.setMinimumWidth(bar.sizeHint().width())
+        scroll = QScrollArea(self)
+        scroll.setObjectName("toolbarScrollArea")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(bar)
+        scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        scroll.setFixedHeight(bar.sizeHint().height() + 19)
+        return scroll
 
     # ---- slots ----
 
@@ -699,9 +932,16 @@ class MainWindow(QMainWindow):
         if not active:
             QMessageBox.warning(self, t("common.notice"), t("prompt.need_connection"))
             return
-        designer = TableDesignerWidget(active, "mydb", "users", parent=self._workspace)
-        idx = self._workspace.addTab(designer, t("toolbar.design_table"))
-        self._workspace.setCurrentIndex(idx)
+        item = self._object_browser.currentItem()
+        data = item.data(0, Qt.ItemDataRole.UserRole) if item else {}
+        if data and data.get("type") == "table" and data.get("connection_id") and data.get("database"):
+            self._object_browser._design_table(item)
+            return
+        database = self._get_current_database()
+        if not database:
+            QMessageBox.information(self, t("common.notice"), t("main_window.msg.select_db_browser"))
+            return
+        self._object_browser._new_table_in_db(active, database)
 
     @Slot()
     def _show_sync(self) -> None:
@@ -913,10 +1153,10 @@ class MainWindow(QMainWindow):
             for i in range(self._workspace.count()):
                 w = self._workspace.widget(i)
                 if (
-                    hasattr(w, "_table_name")
-                    and w._table_name == table
-                    and hasattr(w, "_database")
-                    and w._database == database
+                    w.property("documentKind") == "table-data"
+                    and w.property("connectionId") == connection_id
+                    and w.property("tableName") == table
+                    and w.property("databaseName") == database
                 ):
                     self._workspace.setCurrentIndex(i)
                     return
@@ -924,7 +1164,15 @@ class MainWindow(QMainWindow):
 
         self.record_cli("Open Table", f"opennavicat data browse {table} --db {database}")
         viewer = TableViewerWidget(connection_id, database, table, parent=self._workspace)
+        viewer.setProperty("documentKind", "table-data")
+        viewer.setProperty("connectionId", connection_id)
+        viewer.setProperty("tableName", table)
+        viewer.setProperty("databaseName", database)
         idx = self._workspace.addTab(viewer, t("tab.table_view", table=table))
+        from open_navicat.dal.local_config import local_db
+        profile = local_db.get_connection(connection_id)
+        connection_name = profile.display_name if profile else connection_id
+        self._workspace.setTabToolTip(idx, f"{connection_name} / {database} / {table}")
         self._workspace.setCurrentIndex(idx)
 
     def open_query_tab(
@@ -950,7 +1198,14 @@ class MainWindow(QMainWindow):
         from open_navicat.dal.connection_pool import connection_pool
 
         active = connection_pool.active_connections
-        return active[0] if active else None
+        item = self._object_browser.currentItem()
+        while item is not None:
+            data = item.data(0, Qt.ItemDataRole.UserRole) or {}
+            selected = data.get("connection_id") or (data.get("id") if data.get("type") == "connection" else None)
+            if selected:
+                return selected if selected in active else None
+            item = item.parent()
+        return active[0] if len(active) == 1 else None
 
     def _get_current_database(self) -> str:
         """Get the database name from the object browser's current selection."""
@@ -1080,6 +1335,15 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _find_replace(self) -> None:
+        # Ctrl+F is context-sensitive: find connections when the navigation
+        # tree owns the focus, otherwise find inside the active document.
+        focused = QApplication.focusWidget()
+        if focused is not None and (
+            focused is self._object_browser
+            or self._object_browser.isAncestorOf(focused)
+        ):
+            self._object_browser._focus_connection_filter()
+            return
         w = self._workspace.currentWidget()
         if hasattr(w, "show_find_replace"):
             w.show_find_replace()
@@ -1155,17 +1419,39 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _toggle_nav_pane(self) -> None:
-        self._object_browser.setVisible(not self._object_browser.isVisible())
+        """Toggle the full navigation panel, not just the tree inside it."""
+        self._sidebar_panel.setVisible(not self._sidebar_panel.isVisible())
+        if hasattr(self, "_act_nav"):
+            self._act_nav.setChecked(self._sidebar_panel.isVisible())
 
     @Slot()
     def _toggle_info_pane(self) -> None:
-        self._status.setVisible(not self._status.isVisible())
+        """Show or hide the dockable object-information panel."""
+        self._info_dock.setVisible(not self._info_dock.isVisible())
 
     @Slot()
     def _toggle_focus_mode(self) -> None:
-        hidden = self._object_browser.isHidden()
-        self._object_browser.setVisible(hidden)
-        self._ai_copilot.setVisible(hidden)
+        """Hide surrounding panes while retaining the user's prior layout."""
+        if not getattr(self, "_focus_mode_active", False):
+            self._focus_previous_panes = (
+                self._sidebar_panel.isVisible(),
+                self._info_dock.isVisible(),
+                self._ai_copilot.is_open,
+            )
+            self._sidebar_panel.hide()
+            self._info_dock.hide()
+            if self._ai_copilot.is_open:
+                self._ai_copilot.close_panel()
+            self._focus_mode_active = True
+        else:
+            nav, info, ai = self._focus_previous_panes
+            self._sidebar_panel.setVisible(nav)
+            self._info_dock.setVisible(info)
+            if ai and not self._ai_copilot.is_open:
+                self._ai_copilot.open_panel()
+            self._focus_mode_active = False
+        if hasattr(self, "_act_nav"):
+            self._act_nav.setChecked(self._sidebar_panel.isVisible())
 
     @Slot()
     def _toggle_full_screen(self) -> None:

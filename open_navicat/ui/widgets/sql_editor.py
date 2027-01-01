@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
-from PySide6.QtCore import QPoint, QSize, Qt, QThread, Signal, Slot
+from PySide6.QtCore import QPoint, QSize, Qt, QThread, Signal, Slot, QSettings
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QToolButton,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
@@ -627,6 +628,9 @@ class SQLEditorWidget(QWidget):
 
         # -- Editor + Results splitter --
         splitter = QSplitter(Qt.Orientation.Vertical, self)
+        splitter.setObjectName("sqlEditorSplitter")
+        splitter.setChildrenCollapsible(False)
+        self._result_splitter = splitter
 
         # SQL input
         editor_container = QWidget(splitter)
@@ -662,45 +666,11 @@ class SQLEditorWidget(QWidget):
         self._btn_run.setMenu(self._run_menu)
         m_layout.addWidget(self._btn_run)
 
-        btn_explain = QPushButton("📊 " + t("sql_editor.explain_plan"), mini_bar)
-        btn_explain.setToolTip(t("sql_editor.explain_plan"))
-        btn_explain.clicked.connect(self._execute_explain)
-        m_layout.addWidget(btn_explain)
-
-        # Snippets button
-        self._btn_snippets = QPushButton("📋 " + t("sql_editor.snippets"), mini_bar)
-        self._btn_snippets.setToolTip(t("sql_editor.snippets_tip"))
-        self._snippet_menu = QMenu(self)
-        self._btn_snippets.setMenu(self._snippet_menu)
-        self._refresh_snippet_menu()
-        m_layout.addWidget(self._btn_snippets)
-
-        # Manage snippets
-        btn_manage_snippets = QPushButton(t("sql_editor.manage_snippets"), mini_bar)
-        btn_manage_snippets.clicked.connect(self._open_snippet_manager)
-        m_layout.addWidget(btn_manage_snippets)
-
-        m_layout.addStretch()
-
+        # Keep everyday SQL actions exposed, move secondary tools into
+        # discoverable menus so the editor remains usable at 1280px.
         btn_beautify = QPushButton(t("sql_editor.format"), mini_bar)
         btn_beautify.clicked.connect(self._beautify)
         m_layout.addWidget(btn_beautify)
-
-        btn_simplify = QPushButton(t("sql_editor.simplify"), mini_bar)
-        btn_simplify.setToolTip(t("sql_editor.simplify_tip"))
-        btn_simplify.clicked.connect(self._simplify)
-        m_layout.addWidget(btn_simplify)
-
-        btn_compare = QPushButton(t("sql_editor.compare_query"), mini_bar)
-        btn_compare.setToolTip(t("sql_editor.compare_query_tip"))
-        btn_compare.clicked.connect(self._open_compare_dialog)
-        m_layout.addWidget(btn_compare)
-
-        btn_clear = QPushButton(t("sql_editor.clear"), mini_bar)
-        btn_clear.clicked.connect(lambda: self._editor.clear())
-        m_layout.addWidget(btn_clear)
-
-        m_layout.addSpacing(8)
 
         btn_save = QPushButton(t("sql_editor.save"), mini_bar)
         btn_save.setToolTip(t("sql_editor.save_tip"))
@@ -711,23 +681,31 @@ class SQLEditorWidget(QWidget):
         btn_open.setToolTip(t("sql_editor.open_tip"))
         btn_open.clicked.connect(self._open_saved_query)
         m_layout.addWidget(btn_open)
+        m_layout.addStretch()
 
-        btn_shortcuts = QPushButton("⌨", mini_bar)
-        btn_shortcuts.setToolTip(t("sql_editor.shortcuts_tip"))
-        btn_shortcuts.setFixedSize(24, 22)
-        btn_shortcuts.clicked.connect(self._show_shortcuts)
-        m_layout.addWidget(btn_shortcuts)
+        self._btn_snippets = QPushButton(t("sql_editor.snippets"), mini_bar)
+        self._btn_snippets.setToolTip(t("sql_editor.snippets_tip"))
+        self._snippet_menu = QMenu(self)
+        self._btn_snippets.setMenu(self._snippet_menu)
+        self._refresh_snippet_menu()
+        m_layout.addWidget(self._btn_snippets)
 
-        m_layout.addSpacing(4)
-        btn_sql_file = QPushButton(t("sql_editor.sql_file"), mini_bar)
-        btn_sql_file.setToolTip(t("sql_editor.sql_file_tip"))
-        sql_file_menu = QMenu(self)
-        act_export = sql_file_menu.addAction(t("sql_editor.export_sql"))
-        act_export.triggered.connect(self._export_sql_file)
-        act_import = sql_file_menu.addAction(t("sql_editor.import_sql"))
-        act_import.triggered.connect(self._import_sql_file)
-        btn_sql_file.setMenu(sql_file_menu)
-        m_layout.addWidget(btn_sql_file)
+        sql_tools = QToolButton(mini_bar)
+        sql_tools.setText(t("sql_editor.more_tools"))
+        sql_tools.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        tools_menu = QMenu(sql_tools)
+        tools_menu.addAction(t("sql_editor.explain_plan"), self._execute_explain)
+        tools_menu.addAction(t("sql_editor.simplify"), self._simplify)
+        tools_menu.addAction(t("sql_editor.compare_query"), self._open_compare_dialog)
+        tools_menu.addSeparator()
+        tools_menu.addAction(t("sql_editor.manage_snippets"), self._open_snippet_manager)
+        tools_menu.addAction(t("sql_editor.clear"), self._editor_clear)
+        tools_menu.addAction(t("sql_editor.shortcuts_tip"), self._show_shortcuts)
+        file_menu = tools_menu.addMenu(t("sql_editor.sql_file"))
+        file_menu.addAction(t("sql_editor.import_sql"), self._import_sql_file)
+        file_menu.addAction(t("sql_editor.export_sql"), self._export_sql_file)
+        sql_tools.setMenu(tools_menu)
+        m_layout.addWidget(sql_tools)
 
         ed_layout.addWidget(mini_bar)
 
@@ -795,17 +773,26 @@ class SQLEditorWidget(QWidget):
         sb_layout.addStretch()
         ed_layout.addWidget(snippet_bar)
 
-        # Ctrl+F shortcut for find
+        # Ctrl+F is routed by the main window, avoiding overlapping Qt
+        # shortcuts when the editor and navigation tree are both present.
         from PySide6.QtGui import QShortcut
-
-        self._find_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
-        self._find_shortcut.activated.connect(
-            lambda: self._find_bar.setVisible(not self._find_bar.isVisible())
-        )
 
         # Ctrl+S shortcut for save
         self._save_shortcut = QShortcut(QKeySequence("Ctrl+S"), self)
         self._save_shortcut.activated.connect(self._save_query)
+
+        # Query execution keys follow the Navicat query designer convention.
+        # Shortcuts are limited to the active SQL editor tab.
+        self._navicat_run_shortcut = QShortcut(QKeySequence("Ctrl+R"), self)
+        self._navicat_run_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self._navicat_run_shortcut.activated.connect(self._toggle_run_stop)
+        self._run_all_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Enter"), self)
+        self._run_all_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self._run_all_shortcut.activated.connect(self._execute_all)
 
         # Find/Replace bar
         self._find_bar = QWidget(editor_container)
@@ -873,6 +860,12 @@ class SQLEditorWidget(QWidget):
 
         t_layout.addStretch()
         self._status_label = QLabel(t("status.ready"), tab_bar)
+        self._cursor_label = QLabel("", tab_bar)
+        self._cursor_label.setObjectName("sqlCursorLocation")
+        self._cursor_label.setToolTip(t("sql_editor.cursor_location_tip"))
+        self._editor.cursorPositionChanged.connect(self._update_cursor_location)
+        self._update_cursor_location()
+        t_layout.addWidget(self._cursor_label)
         t_layout.addWidget(self._status_label)
 
         btn_export = QPushButton("📤 " + t("menu.file.export"), tab_bar)
@@ -899,9 +892,38 @@ class SQLEditorWidget(QWidget):
         r_layout.addWidget(self._msg_text)
 
         splitter.addWidget(results_widget)
-        splitter.setSizes([250, 250])
+        stored = QSettings("OpenNavicat", "OpenNavicat").value("ui/sql_editor_splitter")
+        if isinstance(stored, (tuple, list)) and len(stored) == 2:
+            try:
+                dimensions = [max(1, int(v)) for v in stored]
+                splitter.setSizes(dimensions)
+            except (TypeError, ValueError):
+                splitter.setSizes([350, 250])
+        else:
+            splitter.setSizes([350, 250])
+        splitter.splitterMoved.connect(self._remember_result_splitter)
 
         layout.addWidget(splitter)
+
+    def _update_cursor_location(self) -> None:
+        cursor = self._editor.textCursor()
+        self._cursor_label.setText(
+            t("sql_editor.cursor_location",
+              line=cursor.blockNumber() + 1,
+              column=cursor.positionInBlock() + 1)
+        )
+
+    def _editor_clear(self) -> None:
+        """Clear query text without changing the selected database."""
+        self._editor.clear()
+
+    def _remember_result_splitter(self, _position: int, _index: int) -> None:
+        """Reuse the preferred SQL/results layout between query tabs."""
+        sizes = self._result_splitter.sizes()
+        if len(sizes) == 2 and min(sizes) > 0:
+            QSettings("OpenNavicat", "OpenNavicat").setValue(
+                "ui/sql_editor_splitter", sizes
+            )
 
     def line_number_area_width(self) -> int:
         digits = len(str(self._editor.blockCount()))
@@ -1543,8 +1565,8 @@ class SQLEditorWidget(QWidget):
             ("Ctrl+Shift+Enter", t("sql_editor.shortcut_run_all")),
             ("Ctrl+F", t("sql_editor.shortcut_find")),
             ("Ctrl+N", t("sql_editor.shortcut_new_conn")),
-            ("Ctrl+T", t("sql_editor.shortcut_new_query")),
-            ("Ctrl+Q", t("sql_editor.shortcut_exit")),
+            ("Ctrl+Q / Ctrl+T", t("sql_editor.shortcut_new_query")),
+            ("Ctrl+R", t("sql_editor.shortcut_run_sql")),
             ("Ctrl+I", t("sql_editor.shortcut_ai")),
             ("Ctrl+Return", t("sql_editor.shortcut_run_query")),
         ]

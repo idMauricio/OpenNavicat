@@ -36,20 +36,20 @@ class Color:
     """语义化颜色令牌 — 所有组件统一引用。"""
 
     # ── 背景层级（从深到浅） ──
-    BG_PRIMARY = "#1e1e2e"  # 主内容区
-    BG_SECONDARY = "#181825"  # 侧边栏/面板头
-    BG_TERTIARY = "#11111b"  # 输入框/树节点
-    BG_HOVER = "#313244"  # 悬停态：比基础亮 ~60%
-    BG_SELECTED = "#45475a"  # 选中态
+    BG_PRIMARY = "#20252b"  # 主内容区
+    BG_SECONDARY = "#292f36"  # 侧边栏/面板头
+    BG_TERTIARY = "#191e24"  # 输入框/树节点
+    BG_HOVER = "#353e48"  # 悬停态：比基础亮 ~60%
+    BG_SELECTED = "#394d60"  # 选中态
     BG_TOOLTIP = "#313244"  # 悬浮提示
     BG_OVERLAY = "rgba(0, 0, 0, 0.55)"  # 模态遮罩
 
     # ── 强调色（主蓝色） ──
-    ACCENT = "#89b4fa"  # 主色
+    ACCENT = "#79b8ff"  # 主色
     ACCENT_HOVER = "#b4d0fb"  # 悬停：更亮
     ACCENT_PRESSED = "#6a94e0"  # 按下：略暗
     ACCENT_DISABLED = "#45475a"  # 禁用：低对比
-    ACCENT_BG = "#1e2a4a"  # 强调背景（按钮/标签/选中行）
+    ACCENT_BG = "#263e55"  # 强调背景（按钮/标签/选中行）
     SELECTION_BG = "#2b4d7a"  # SQL 编辑器选中背景 — 更饱和，明显区分于输入框背景
 
     # ── 语义色 ──
@@ -63,9 +63,9 @@ class Color:
     INFO_BG = "#1a2a4a"
 
     # ── 文本层级（WCAG AA 验证通过） ──
-    TEXT_PRIMARY = "#cdd6f4"  # 11.3:1 on BG_PRIMARY  — 主文本
-    TEXT_SECONDARY = "#a6adc8"  # 7.4:1 on BG_PRIMARY   — 次要文本
-    TEXT_MUTED = "#8a8fa8"  # 5.1:1 on BG_PRIMARY   — 辅助信息 ← 从 #585b70 修正
+    TEXT_PRIMARY = "#e4e9ef"  # 11.3:1 on BG_PRIMARY  — 主文本
+    TEXT_SECONDARY = "#b9c5d1"  # 7.4:1 on BG_PRIMARY   — 次要文本
+    TEXT_MUTED = "#a0adbb"  # 5.1:1 on BG_PRIMARY   — 辅助信息 ← 从 #585b70 修正
     TEXT_ACCENT = "#89b4fa"  # 7.8:1 on BG_PRIMARY   — 强调文本
     TEXT_SUCCESS = "#a6e3a1"
     TEXT_WARNING = "#f9e2af"
@@ -74,8 +74,8 @@ class Color:
     TEXT_LINK = "#74c7ec"  # 链接色
 
     # ── 边框 ──
-    BORDER = "#313244"  # 默认边框（装饰性 ~1.3:1，无需 AA）
-    BORDER_LIGHT = "#45475a"  # 高亮边框
+    BORDER = "#414b56"  # 默认边框（装饰性 ~1.3:1，无需 AA）
+    BORDER_LIGHT = "#596675"  # 高亮边框
     BORDER_FOCUS = "#89b4fa"  # 焦点环
     BORDER_ERROR = "#f38ba8"  # 错误边框
     BORDER_DIVIDER = "#252536"  # 分割线（极淡）
@@ -1124,6 +1124,49 @@ QPushButton#aiQueryBtn:disabled {{
 """
     ]
 
+    parts.append(f"""
+QWidget#toolbarPanel QToolButton {{
+    border: 1px solid transparent;
+    border-radius: 3px;
+    padding: 4px 9px;
+    min-width: 64px;
+    color: {Color.TEXT_PRIMARY};
+}}
+QWidget#toolbarPanel QToolButton:hover {{
+    background: {Color.BG_HOVER};
+    border-color: {Color.BORDER};
+}}
+QTreeWidget#objectBrowser::item {{
+    min-height: 23px;
+    padding: 1px 2px;
+    border-radius: 0px;
+}}
+QTreeWidget#objectBrowser::item:selected {{
+    background: {Color.ACCENT_BG};
+    color: {Color.TEXT_PRIMARY};
+}}
+QTabBar::tab {{
+    border-radius: 0px;
+    padding: 7px 12px;
+    min-width: 75px;
+}}
+QTabBar::tab:selected {{
+    background: {Color.BG_PRIMARY};
+    border-bottom: 2px solid {Color.ACCENT};
+}}
+QHeaderView::section {{
+    background: {Color.BG_SECONDARY};
+    color: {Color.TEXT_PRIMARY};
+    padding: 4px 7px;
+    border: none;
+    border-right: 1px solid {Color.BORDER};
+    border-bottom: 1px solid {Color.BORDER};
+}}
+QTableView {{
+    gridline-color: {Color.BORDER};
+    alternate-background-color: {Color.BG_SECONDARY};
+}}
+""")
     return "\n".join(parts)
 
 
