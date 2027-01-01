@@ -22,20 +22,20 @@ class Color:
 
     # 背景层级
     BG_PRIMARY = "#ffffff"  # 主内容区
-    BG_SECONDARY = "#f4f4f8"  # 侧边栏/面板头
-    BG_TERTIARY = "#ecedf1"  # 输入框/树节点
-    BG_HOVER = "#e0e1e6"  # 悬停态
-    BG_SELECTED = "#c8c9d0"  # 选中态
-    BG_TOOLTIP = "#2e2e3a"  # 悬浮提示
+    BG_SECONDARY = "#f1f4f7"
+    BG_TERTIARY = "#e9eef3"
+    BG_HOVER = "#e0eaf3"
+    BG_SELECTED = "#c9dff0"
+    BG_TOOLTIP = "#293747"
     BG_OVERLAY = "rgba(0, 0, 0, 0.35)"  # 模态遮罩
 
     # 强调色
-    ACCENT = "#3b5cde"  # 主色 ← 从 #4a6cf7 修正（4.39→5.57:1 ✓）
-    ACCENT_HOVER = "#5a78e8"  # 悬停
-    ACCENT_PRESSED = "#2e4ac4"  # 按下
+    ACCENT = "#23649b"
+    ACCENT_HOVER = "#2c76b2"
+    ACCENT_PRESSED = "#195483"
     ACCENT_DISABLED = "#c0c4d0"  # 禁用
-    ACCENT_BG = "#eef1ff"  # 强调背景
-    SELECTION_BG = "#d0daff"  # SQL 编辑器选中背景 — 更明显区别于输入框背景
+    ACCENT_BG = "#deebf7"
+    SELECTION_BG = "#cfE4f7"
 
     # 语义色
     SUCCESS = "#16a34a"
@@ -44,14 +44,14 @@ class Color:
     WARNING_BG = "#fef3e7"
     ERROR = "#dc2626"
     ERROR_BG = "#fee7e7"
-    INFO = "#3b5cde"
-    INFO_BG = "#eef1ff"
+    INFO = "#23649b"
+    INFO_BG = "#deebf7"
 
     # 文本层级（WCAG AA 验证通过）
-    TEXT_PRIMARY = "#1a1a2e"  # 17.1:1 on white ✓
-    TEXT_SECONDARY = "#4a4a6a"  # 8.5:1 on white ✓
-    TEXT_MUTED = "#6e6e8a"  # 4.9:1 on white ✓ ← 从 #8a8aaa 修正
-    TEXT_ACCENT = "#3b5cde"  # 5.6:1 on white ✓ ← 从 #4a6cf7 修正
+    TEXT_PRIMARY = "#233142"
+    TEXT_SECONDARY = "#40536a"
+    TEXT_MUTED = "#53657a"
+    TEXT_ACCENT = "#23649b"
     TEXT_SUCCESS = "#16a34a"
     TEXT_WARNING = "#d97706"
     TEXT_ERROR = "#dc2626"
@@ -59,11 +59,11 @@ class Color:
     TEXT_LINK = "#2563eb"  # 链接色（6.3:1 ✓）
 
     # 边框
-    BORDER = "#d4d5db"
-    BORDER_LIGHT = "#b0b1b8"
-    BORDER_FOCUS = "#3b5cde"
+    BORDER = "#cbd5df"
+    BORDER_LIGHT = "#aab9c8"
+    BORDER_FOCUS = "#23649b"
     BORDER_ERROR = "#dc2626"
-    BORDER_DIVIDER = "#e4e5ea"
+    BORDER_DIVIDER = "#dce3e9"
 
     # 亚克力
     ACRYLIC_BG = "rgba(255, 255, 255, 0.85)"
@@ -796,6 +796,48 @@ QPushButton#aiQueryBtn:hover {{
         stop:0 #f05470, stop:1 #7d3c98);
     border-color: rgba(255, 255, 255, 0.35);
 }}
+QWidget#toolbarPanel QToolButton {{
+    border: 1px solid transparent;
+    border-radius: 3px;
+    padding: 4px 9px;
+    min-width: 64px;
+    color: {Color.TEXT_PRIMARY};
+}}
+QWidget#toolbarPanel QToolButton:hover {{
+    background: {Color.BG_HOVER};
+    border-color: {Color.BORDER};
+}}
+QTreeWidget#objectBrowser::item {{
+    min-height: 23px;
+    padding: 1px 2px;
+    border-radius: 0px;
+}}
+QTreeWidget#objectBrowser::item:selected {{
+    background: {Color.ACCENT_BG};
+    color: {Color.TEXT_PRIMARY};
+}}
+QTabBar::tab {{
+    border-radius: 0px;
+    padding: 7px 12px;
+    min-width: 75px;
+}}
+QTabBar::tab:selected {{
+    background: {Color.BG_PRIMARY};
+    border-bottom: 2px solid {Color.ACCENT};
+}}
+QHeaderView::section {{
+    background: {Color.BG_SECONDARY};
+    color: {Color.TEXT_PRIMARY};
+    padding: 4px 7px;
+    border: none;
+    border-right: 1px solid {Color.BORDER};
+    border-bottom: 1px solid {Color.BORDER};
+}}
+QTableView {{
+    gridline-color: {Color.BORDER};
+    alternate-background-color: {Color.BG_SECONDARY};
+}}
+
 """
 
 
