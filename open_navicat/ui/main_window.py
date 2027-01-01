@@ -1155,10 +1155,8 @@ class MainWindow(QMainWindow):
                 if (
                     w.property("documentKind") == "table-data"
                     and w.property("connectionId") == connection_id
-                    and hasattr(w, "_table_name")
-                    and w._table_name == table
-                    and hasattr(w, "_database")
-                    and w._database == database
+                    and w.property("tableName") == table
+                    and w.property("databaseName") == database
                 ):
                     self._workspace.setCurrentIndex(i)
                     return
@@ -1168,8 +1166,13 @@ class MainWindow(QMainWindow):
         viewer = TableViewerWidget(connection_id, database, table, parent=self._workspace)
         viewer.setProperty("documentKind", "table-data")
         viewer.setProperty("connectionId", connection_id)
+        viewer.setProperty("tableName", table)
+        viewer.setProperty("databaseName", database)
         idx = self._workspace.addTab(viewer, t("tab.table_view", table=table))
-        self._workspace.setTabToolTip(idx, f"{connection_id} / {database} / {table}")
+        from open_navicat.dal.local_config import local_db
+        profile = local_db.get_connection(connection_id)
+        connection_name = profile.display_name if profile else connection_id
+        self._workspace.setTabToolTip(idx, f"{connection_name} / {database} / {table}")
         self._workspace.setCurrentIndex(idx)
 
     def open_query_tab(
