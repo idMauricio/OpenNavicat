@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import webbrowser as _wb
 
-from PySide6.QtCore import Qt, Slot, QSettings, QSize
+from PySide6.QtCore import Qt, Slot, QSettings, QSize, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -216,8 +216,10 @@ class MainWindow(QMainWindow):
         self._document_stack.addWidget(self._home)
         self._document_stack.addWidget(self._workspace)
         content_layout.addWidget(self._document_stack, 1)
-        self._object_browser.model().rowsInserted.connect(self._refresh_home_connections)
-        self._object_browser.model().rowsRemoved.connect(self._refresh_home_connections)
+        self._home_refresh_timer = QTimer(self)
+        self._home_refresh_timer.setSingleShot(True)
+        self._home_refresh_timer.timeout.connect(self._refresh_home_connections)
+        self._object_browser.connections_changed.connect(self._schedule_home_refresh)
         self._refresh_home_connections()
 
         # CLI Command panel (bottom, collapsible)
@@ -325,7 +327,7 @@ class MainWindow(QMainWindow):
         actions = QHBoxLayout()
         for key, callback, icon in [
             ("menu.file.new_connection", self._new_connection, QStyle.StandardPixmap.SP_DriveNetIcon),
-            ("menu.file.import", self._show_import_wizard, QStyle.StandardPixmap.SP_DialogOpenButton),
+            ("browser.import_connection", self._import_home_connections, QStyle.StandardPixmap.SP_DialogOpenButton),
             ("menu.file.settings", self._show_settings, QStyle.StandardPixmap.SP_FileDialogDetailedView),
         ]:
             button = QToolButton(page)
@@ -351,6 +353,12 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._home_hint)
         return page
 
+    def _import_home_connections(self) -> None:
+        self._object_browser.import_connections()
+
+    def _schedule_home_refresh(self) -> None:
+        self._home_refresh_timer.start(0)
+
     def _refresh_home_connections(self, *_args) -> None:
         from open_navicat.dal.local_config import local_db
         self._home_connections.clear()
@@ -373,6 +381,7 @@ class MainWindow(QMainWindow):
                 self._switch_sidebar_tab("browser")
                 self._object_browser.setCurrentItem(node)
                 self._object_browser._expand_connection(node)
+                node.setExpanded(True)
                 return
             iterator += 1
 
@@ -384,7 +393,8 @@ class MainWindow(QMainWindow):
         """Show the active document name without clipping its tab title."""
         if index >= 0:
             title = self._workspace.tabText(index)
-            self._workspace.setTabToolTip(index, title)
+            if not self._workspace.tabToolTip(index):
+                self._workspace.setTabToolTip(index, title)
             self._status.showMessage(title)
         else:
             self._status.showMessage(t("status.ready"))
@@ -922,9 +932,16 @@ class MainWindow(QMainWindow):
         if not active:
             QMessageBox.warning(self, t("common.notice"), t("prompt.need_connection"))
             return
-        designer = TableDesignerWidget(active, "mydb", "users", parent=self._workspace)
-        idx = self._workspace.addTab(designer, t("toolbar.design_table"))
-        self._workspace.setCurrentIndex(idx)
+        item = self._object_browser.currentItem()
+        data = item.data(0, Qt.ItemDataRole.UserRole) if item else {}
+        if data and data.get("type") == "table" and data.get("connection_id") and data.get("database"):
+            self._object_browser._design_table(item)
+            return
+        database = self._get_current_database()
+        if not database:
+            QMessageBox.information(self, t("common.notice"), t("main_window.msg.select_db_browser"))
+            return
+        self._object_browser._new_table_in_db(active, database)
 
     @Slot()
     def _show_sync(self) -> None:
@@ -1136,7 +1153,9 @@ class MainWindow(QMainWindow):
             for i in range(self._workspace.count()):
                 w = self._workspace.widget(i)
                 if (
-                    hasattr(w, "_table_name")
+                    w.property("documentKind") == "table-data"
+                    and w.property("connectionId") == connection_id
+                    and hasattr(w, "_table_name")
                     and w._table_name == table
                     and hasattr(w, "_database")
                     and w._database == database
@@ -1147,7 +1166,10 @@ class MainWindow(QMainWindow):
 
         self.record_cli("Open Table", f"opennavicat data browse {table} --db {database}")
         viewer = TableViewerWidget(connection_id, database, table, parent=self._workspace)
+        viewer.setProperty("documentKind", "table-data")
+        viewer.setProperty("connectionId", connection_id)
         idx = self._workspace.addTab(viewer, t("tab.table_view", table=table))
+        self._workspace.setTabToolTip(idx, f"{connection_id} / {database} / {table}")
         self._workspace.setCurrentIndex(idx)
 
     def open_query_tab(
