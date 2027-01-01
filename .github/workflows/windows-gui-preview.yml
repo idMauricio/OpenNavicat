@@ -32,6 +32,31 @@ jobs:
         run: poetry run python -m pytest tests/test_pt_br_locale.py tests/test_ui_layout_structure.py -q
       - name: Check UI modules compile
         run: poetry run python -m compileall -q open_navicat/ui
+      - name: Smoke-test Qt themes and navigation icons
+        env:
+          QT_QPA_PLATFORM: offscreen
+        shell: pwsh
+        run: |
+          @'
+          from PySide6.QtCore import Qt
+          from PySide6.QtWidgets import QApplication, QTreeWidget
+          from open_navicat.ui.themes.pro_light import _qss as light
+          from open_navicat.ui.themes.pro_dark import _qss as dark
+          from open_navicat.ui.widgets.object_browser import BrowserItem
+          app = QApplication([])
+          tree = QTreeWidget()
+          for kind in ("connection", "database", "group", "table", "view", "query", "index"):
+              node = BrowserItem(tree)
+              node.setData(0, Qt.ItemDataRole.UserRole, {"type": kind})
+              assert not node.icon(0).isNull(), kind
+          for qss in (light(), dark()):
+              assert "QWidget#toolbarPanel QToolButton" in qss
+              app.setStyleSheet(qss)
+              tree.ensurePolished()
+              app.processEvents()
+          print("Qt theme and navigation icon smoke test passed")
+          '@ | poetry run python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Windows GUI
         run: poetry run pyinstaller --noconfirm --clean opennavicat-gui.spec
       - name: Rename executable and calculate checksum
