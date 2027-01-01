@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import Qt, Slot, Signal, QSize
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
+    QStyle,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -143,8 +144,42 @@ def _maintenance_actions(engine: str) -> list[tuple[str, str]]:
     return []
 
 
+class BrowserItem(QTreeWidgetItem):
+    """Give object kinds consistent native icons without external assets."""
+
+    def setData(self, column, role, value):
+        super().setData(column, role, value)
+        if column != 0 or role != Qt.ItemDataRole.UserRole or not isinstance(value, dict):
+            return
+        sp = QStyle.StandardPixmap
+        kind = value.get("type")
+        icon = {
+            "connection": sp.SP_DriveNetIcon,
+            "database": sp.SP_DriveHDIcon,
+            "group": sp.SP_DirIcon,
+            "category": sp.SP_DirIcon,
+            "table_detail": sp.SP_DirIcon,
+            "table": sp.SP_FileDialogDetailedView,
+            "view": sp.SP_FileDialogListView,
+            "query": sp.SP_FileIcon,
+            "procedure": sp.SP_FileIcon,
+            "function": sp.SP_FileIcon,
+            "trigger": sp.SP_MediaPlay,
+            "index": sp.SP_ArrowRight,
+            "constraint": sp.SP_DialogApplyButton,
+            "column": sp.SP_FileIcon,
+            "favorites": sp.SP_DirIcon,
+            "search_root": sp.SP_FileDialogContentsView,
+            "search_group": sp.SP_DriveNetIcon,
+        }.get(kind)
+        if icon is not None:
+            self.setIcon(0, QApplication.style().standardIcon(icon))
+
+
 class ObjectBrowser(QTreeWidget):
     """Tree navigation pane showing all connections and their database objects."""
+
+    connections_changed = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -168,6 +203,7 @@ class ObjectBrowser(QTreeWidget):
         self.setUniformRowHeights(True)
         self.setAlternatingRowColors(True)
         self.setIndentation(16)
+        self.setIconSize(QSize(16, 16))
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -211,7 +247,7 @@ class ObjectBrowser(QTreeWidget):
         button.setMenu(menu)
 
         self._io_button = button
-        self._position_io_menu()
+        self._layout_header_widgets()
 
     def _position_io_menu(self) -> None:
         """Keep the menu button in the strip reserved above the tree.
@@ -272,7 +308,7 @@ class ObjectBrowser(QTreeWidget):
         if info.group:
             parent = self._find_or_create_group(info.group)
 
-        item = QTreeWidgetItem(parent)
+        item = BrowserItem(parent)
         item.setText(0, info.display_name)
         item.setData(
             0,
@@ -289,7 +325,7 @@ class ObjectBrowser(QTreeWidget):
             item.setForeground(0, QBrush(QColor(info.color)))
 
         # Add loading placeholder
-        loading = QTreeWidgetItem(item)
+        loading = BrowserItem(item)
         loading.setText(0, t("browser.loading"))
 
         # Persist
@@ -300,6 +336,8 @@ class ObjectBrowser(QTreeWidget):
 
         # Auto-expand to load databases
         self._expand_connection(item)
+        self.setCurrentItem(item)
+        self.connections_changed.emit()
 
     def _find_or_create_group(self, group_name: str) -> QTreeWidgetItem:
         """Find existing group item or create one."""
@@ -311,8 +349,8 @@ class ObjectBrowser(QTreeWidget):
             if data and data.get("type") == "group" and data.get("name") == group_name:
                 return item
         # Create new group item
-        group_item = QTreeWidgetItem(self)
-        group_item.setText(0, f"📁 {group_name}")
+        group_item = BrowserItem(self)
+        group_item.setText(0, group_name)
         group_item.setData(0, Qt.ItemDataRole.UserRole, {"type": "group", "name": group_name})
         group_item.setFlags(group_item.flags() | Qt.ItemFlag.ItemIsDropEnabled)
         group_item.setExpanded(True)
@@ -322,6 +360,11 @@ class ObjectBrowser(QTreeWidget):
 
     def _load_saved_connections(self) -> None:
         connections = local_db.list_connections()
+        # Imported or regrouped profiles replace the previous tree instead of
+        # appending duplicates. The connection pool and open documents survive.
+        self._search_results_item = None
+        self._catalogs.clear()
+        self.clear()
         # Group connections by group field, preserve order within groups
         groups: dict[str, list[ConnectionInfo]] = {}
         ungrouped: list[ConnectionInfo] = []
@@ -334,12 +377,12 @@ class ObjectBrowser(QTreeWidget):
         # Add favorites section
         favorites = local_db.list_favorites()
         if favorites:
-            fav_item = QTreeWidgetItem(self)
-            fav_item.setText(0, "⭐ Favorites")
+            fav_item = BrowserItem(self)
+            fav_item.setText(0, t("sidebar.favorites"))
             fav_item.setData(0, Qt.ItemDataRole.UserRole, {"type": "favorites"})
             fav_item.setExpanded(True)
             for fav in favorites:
-                fav_child = QTreeWidgetItem(fav_item)
+                fav_child = BrowserItem(fav_item)
                 fav_child.setText(0, f"{fav['type']}: {fav['name']}")
                 fav_child.setData(
                     0,
@@ -347,6 +390,7 @@ class ObjectBrowser(QTreeWidget):
                     {
                         "type": fav["type"],
                         "id": fav.get("connection_id", ""),
+                        "connection_id": fav.get("connection_id", ""),
                         "name": fav["name"],
                         "database": fav.get("database", ""),
                     },
@@ -354,8 +398,8 @@ class ObjectBrowser(QTreeWidget):
 
         # Add group folder items
         for group_name in sorted(groups):
-            group_item = QTreeWidgetItem(self)
-            group_item.setText(0, f"📁 {group_name}")
+            group_item = BrowserItem(self)
+            group_item.setText(0, group_name)
             group_item.setData(0, Qt.ItemDataRole.UserRole, {"type": "group", "name": group_name})
             group_item.setFlags(group_item.flags() | Qt.ItemFlag.ItemIsDropEnabled)
             group_item.setExpanded(True)
@@ -365,11 +409,13 @@ class ObjectBrowser(QTreeWidget):
         # Ungrouped connections at root
         for conn in ungrouped:
             self._create_connection_item(conn, self)
+        self._filter_connections(self._search_bar.text())
+        self.connections_changed.emit()
 
     def _create_connection_item(
         self, conn: ConnectionInfo, parent: QTreeWidget | QTreeWidgetItem
     ) -> QTreeWidgetItem:
-        item = QTreeWidgetItem(parent)
+        item = BrowserItem(parent)
         item.setText(0, conn.display_name)
         item.setData(
             0,
@@ -426,7 +472,7 @@ class ObjectBrowser(QTreeWidget):
         if not found:
             # Show the miss explicitly: leaving the previous tree up would look
             # like the search had silently done nothing.
-            root = QTreeWidgetItem(self)
+            root = BrowserItem(self)
             root.setText(0, t("browser.search_none", query=query))
             root.setData(0, Qt.ItemDataRole.UserRole, {"type": "search_root"})
             self._search_results_item = root
@@ -436,18 +482,18 @@ class ObjectBrowser(QTreeWidget):
                     item.setHidden(True)
             return
 
-        root = QTreeWidgetItem(self)
+        root = BrowserItem(self)
         total = sum(len(v) for v in found.values())
         root.setText(0, t("browser.search_results") + f"  ({total})")
         root.setData(0, Qt.ItemDataRole.UserRole, {"type": "search_root"})
         root.setExpanded(True)
 
         for conn_name, refs in found.items():
-            node = QTreeWidgetItem(root)
+            node = BrowserItem(root)
             node.setText(0, conn_name)
             node.setData(0, Qt.ItemDataRole.UserRole, {"type": "search_group"})
             for ref in refs:
-                child = QTreeWidgetItem(node)
+                child = BrowserItem(node)
                 label = ref.qualified_name if ref.database else ref.name
                 if ref.parent:
                     label += f"  ({ref.parent})"
@@ -807,9 +853,10 @@ class ObjectBrowser(QTreeWidget):
         layout.setContentsMargins(4, 4, 4, 4)
 
         # Object workspace: direct actions and a live local filter.
+        heading = QLabel(t("browser.table_list_title", db=db_name), container)
+        heading.setProperty("class", "subheading")
+        layout.addWidget(heading)
         toolbar = QHBoxLayout()
-        toolbar.addWidget(QLabel(t("browser.table_list_title", db=db_name)))
-        toolbar.addStretch()
         search = QLineEdit(container)
         search.setPlaceholderText(t("browser.filter_tables"))
         search.setClearButtonEnabled(True)
@@ -836,6 +883,7 @@ class ObjectBrowser(QTreeWidget):
         )
         table_widget.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         table_widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table_widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         table_widget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table_widget.setAlternatingRowColors(True)
         table_widget.doubleClicked.connect(
@@ -857,21 +905,36 @@ class ObjectBrowser(QTreeWidget):
                 table_widget.setRowHidden(row, not match)
                 visible += int(match)
             count.setText(t("browser.table_count", visible=visible, total=table_widget.rowCount()))
+            if not selected_name():
+                table_widget.clearSelection()
+            update_actions()
 
         def selected_name():
-            item = table_widget.item(table_widget.currentRow(), 0)
-            return item.text() if item else ""
+            row = table_widget.currentRow()
+            if row < 0 or table_widget.isRowHidden(row):
+                return ""
+            item = table_widget.item(row, 0)
+            return item.text() if item and item.isSelected() else ""
 
         open_btn = QPushButton(t("browser.open_table"), container)
         design_btn = QPushButton(t("browser.design_table"), container)
         open_btn.clicked.connect(lambda: self._open_table_tab_from_list(selected_name(), conn_id, db_name) if selected_name() else None)
         design_btn.clicked.connect(lambda: self._design_table_from_list(selected_name(), conn_id, db_name) if selected_name() else None)
-        toolbar.insertWidget(1, open_btn)
-        toolbar.insertWidget(2, design_btn)
+        toolbar.insertWidget(0, open_btn)
+        toolbar.insertWidget(1, design_btn)
+
+        def update_actions():
+            enabled = bool(selected_name())
+            open_btn.setEnabled(enabled)
+            design_btn.setEnabled(enabled)
+
         search.textChanged.connect(filter_rows)
         self._populate_table_list(table_widget, tables)
-        refresh_btn.clicked.connect(filter_rows)
         table_widget.setSortingEnabled(True)
+        table_widget.itemSelectionChanged.connect(update_actions)
+        table_widget.model().layoutChanged.connect(filter_rows)
+        # Reloads also happen via context-menu operations.
+        table_widget._refresh_filter = filter_rows
         layout.addWidget(table_widget)
         layout.addWidget(count)
         filter_rows()
@@ -882,6 +945,7 @@ class ObjectBrowser(QTreeWidget):
     def _populate_table_list(self, table_widget: QTableWidget, tables: list[dict]) -> None:
         """Fill table widget with metadata rows."""
         sorting = table_widget.isSortingEnabled()
+        table_widget.clearSelection()
         table_widget.setSortingEnabled(False)
         table_widget.setRowCount(len(tables))
         for row, info in enumerate(tables):
@@ -893,6 +957,9 @@ class ObjectBrowser(QTreeWidget):
             table_widget.setItem(row, 3, QTableWidgetItem(_fmt_bytes(dl) if dl else ""))
             table_widget.setItem(row, 4, QTableWidgetItem(str(info.get("engine") or "")))
         table_widget.setSortingEnabled(sorting)
+        refresh_filter = getattr(table_widget, "_refresh_filter", None)
+        if refresh_filter:
+            refresh_filter()
 
     def _reload_table_list(self, conn_id: str, db_name: str, table_widget: QTableWidget) -> None:
         from open_navicat.ui.async_runner import run_sync
@@ -1015,7 +1082,7 @@ class ObjectBrowser(QTreeWidget):
         if not connector:
             return
         try:
-            run_sync(connector.execute(f"DROP TABLE `{table_name}`"))
+            run_sync(connector.execute(f"DROP TABLE {quote_qualified(table_name, self._engine_of(conn_id), db_name)}"))
             self._reload_table_list(conn_id, db_name, table_widget)
         except Exception as e:
             logger.warning("drop table failed: %s", e)
@@ -1112,6 +1179,9 @@ class ObjectBrowser(QTreeWidget):
         item.takeChildren()  # remove placeholder
         data = item.data(0, Qt.ItemDataRole.UserRole)
         conn_id = data["id"]
+        info = data.get("info")
+        if info is not None:
+            item.setText(0, info.display_name)
         logger.info("_expand_connection: conn_id=%s", conn_id)
         connector = connection_pool.get(conn_id)
         logger.info("_expand_connection: connector=%s", connector)
@@ -1153,7 +1223,7 @@ class ObjectBrowser(QTreeWidget):
 
         logger.info("_expand_connection: found %d databases", len(dbs))
         for db in dbs:
-            db_item = QTreeWidgetItem(item)
+            db_item = BrowserItem(item)
             db_item.setText(0, db.name)
             db_item.setData(
                 0,
@@ -1173,7 +1243,7 @@ class ObjectBrowser(QTreeWidget):
                 "browser.category_triggers",
                 "browser.category_queries",
             ):
-                cat_item = QTreeWidgetItem(db_item)
+                cat_item = BrowserItem(db_item)
                 cat_item.setText(0, t(category_key))
                 cat_item.setData(
                     0,
@@ -1222,7 +1292,7 @@ class ObjectBrowser(QTreeWidget):
 
             cat_item.setText(0, self._category_label(cat_key, len(objects)))
             for obj in objects:
-                child = QTreeWidgetItem(cat_item)
+                child = BrowserItem(cat_item)
                 child.setText(0, obj.display)
                 child.setData(
                     0,
@@ -1319,7 +1389,7 @@ class ObjectBrowser(QTreeWidget):
             ("browser.category_indexes", ObjectKind.INDEX),
             ("browser.category_constraints", ObjectKind.CONSTRAINT),
         ):
-            node = QTreeWidgetItem(table_item)
+            node = BrowserItem(table_item)
             node.setText(0, t(kind_key))
             node.setData(
                 0,
@@ -1332,7 +1402,7 @@ class ObjectBrowser(QTreeWidget):
                     "connection_id": conn_id,
                 },
             )
-            placeholder = QTreeWidgetItem(node)
+            placeholder = BrowserItem(node)
             placeholder.setText(0, "...")
 
     def _expand_table_detail(self, item: QTreeWidgetItem) -> None:
@@ -1366,7 +1436,7 @@ class ObjectBrowser(QTreeWidget):
         # works even when the user only expanded the columns node.
         catalog.add_all(all_refs)
         for obj in [r for r in all_refs if r.kind is wanted]:
-            child = QTreeWidgetItem(item)
+            child = BrowserItem(item)
             child.setText(0, obj.detail if obj.detail else obj.name)
             if obj.detail and wanted in (ObjectKind.INDEX, ObjectKind.CONSTRAINT):
                 child.setText(0, f"{obj.name}  ({obj.detail})")
@@ -1386,7 +1456,7 @@ class ObjectBrowser(QTreeWidget):
         self, cat_item: QTreeWidgetItem, conn_id: str, db_name: str
     ) -> None:
         for query in local_db.list_queries(conn_id, db_name):
-            child = QTreeWidgetItem(cat_item)
+            child = BrowserItem(cat_item)
             child.setText(0, query["name"])
             child.setData(
                 0,
@@ -1439,7 +1509,7 @@ class ObjectBrowser(QTreeWidget):
 
     def _refresh_connection(self, item: QTreeWidgetItem) -> None:
         item.takeChildren()
-        loading = QTreeWidgetItem(item)
+        loading = BrowserItem(item)
         loading.setText(0, "Loading…")
         self._expand_connection(item)
 
@@ -1451,7 +1521,7 @@ class ObjectBrowser(QTreeWidget):
             "browser.category_routines",
             "browser.category_queries",
         ):
-            cat_item = QTreeWidgetItem(item)
+            cat_item = BrowserItem(item)
             cat_item.setText(0, t(cat_key))
             cat_item.setData(
                 0,
@@ -1474,8 +1544,11 @@ class ObjectBrowser(QTreeWidget):
         if data and "id" in data:
             connection_pool.close(data["id"])
             local_db.delete_connection(data["id"])
-        root = self.invisibleRootItem()
-        root.removeChild(item)
+        parent = item.parent() or self.invisibleRootItem()
+        parent.removeChild(item)
+        self._catalogs = {key: value for key, value in self._catalogs.items()
+                          if key[0] != data.get("id")} if data else self._catalogs
+        self.connections_changed.emit()
 
     def _disconnect_connection(self, item: QTreeWidgetItem) -> None:
         """Just disconnect from the server, keep the saved connection record."""
@@ -1483,7 +1556,10 @@ class ObjectBrowser(QTreeWidget):
         if data and "id" in data:
             connection_pool.close(data["id"])
         # Update tree item to show disconnected state
-        item.setText(0, item.text(0) + " " + t("browser.disconnected"))
+        info = data.get("info") if data else None
+        if info is not None:
+            item.setText(0, info.display_name + " " + t("browser.disconnected"))
+        item.takeChildren()
         item.setExpanded(False)
 
     def _new_connection(self, _item: QTreeWidgetItem) -> None:
@@ -1740,11 +1816,12 @@ class ObjectBrowser(QTreeWidget):
 
         # Persist
         local_db.save_connection(new_info)
+        self.connections_changed.emit()
 
         # Re-expand if was expanded
         if item.childCount() > 0:
             item.takeChildren()
-            loading = QTreeWidgetItem(item)
+            loading = BrowserItem(item)
             loading.setText(0, "Loading…")
             item.setExpanded(True)
 
